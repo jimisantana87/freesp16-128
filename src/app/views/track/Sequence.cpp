@@ -87,7 +87,7 @@ struct SequencePart
     bool confirmClear(const gui::UiCommand& c)
     {
         const auto where = at(c.a);
-        const int bar = std::clamp(c.b, 0, 3);
+        const int bar = std::clamp(c.b, 0, core::kBarsPerPattern - 1);
         const std::uint32_t mask = c.c != 0 ? static_cast<std::uint32_t>(c.c) : 0xFFFFu;
         const auto steps = domain::barSteps(bar, mask);
         const auto& pat = sh.project().scenes[static_cast<std::size_t>(where.scene)]
@@ -125,13 +125,13 @@ void registerSequence(UiRouter& r, Shared& sh)
     auto part = std::make_shared<SequencePart>(sh);
     r.addView("sequence", [part] { return static_cast<const void*>(part->fill()); });
     r.addCommand("seq.shift", [part](const gui::UiCommand& c) {
-        domain::shiftSteps(part->sh.bus(), part->at(c.a), c.b < 0 ? -1 : std::clamp(c.b, 0, 3), c.c);
+        domain::shiftSteps(part->sh.bus(), part->at(c.a), c.b < 0 ? -1 : std::clamp(c.b, 0, core::kBarsPerPattern - 1), c.c);
         return true;
     });
     r.addCommand("seq.confirmClear", [part](const gui::UiCommand& c) { return part->confirmClear(c); });
     r.addCommand("seq.quantize", [part](const gui::UiCommand& c) {
         const std::uint32_t mask = c.c != 0 ? static_cast<std::uint32_t>(c.c) : 0xFFFFu;
-        domain::quantizeOffsets(part->sh.bus(), part->at(c.a), domain::barSteps(std::clamp(c.b, 0, 3), mask));
+        domain::quantizeOffsets(part->sh.bus(), part->at(c.a), domain::barSteps(std::clamp(c.b, 0, core::kBarsPerPattern - 1), mask));
         return true;
     });
 }

@@ -100,7 +100,7 @@ const PatternData* buildPattern(const model::Pattern& in)
             c.kind = m.trig == model::Trig::Half    ? notes::NoteKind::Half
                      : m.trig == model::Trig::Param ? notes::NoteKind::LockOnly
                                                     : notes::NoteKind::On;
-            d.triggerMask[static_cast<std::size_t>(t)] |= std::uint64_t {1} << s;
+            d.triggerMask[static_cast<std::size_t>(t)].set(s);
         }
     return p;
 }

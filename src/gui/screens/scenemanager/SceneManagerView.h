@@ -6,6 +6,7 @@
 #pragma once
 
 #include "core/Limits.h"
+#include "core/StepMask.h"
 
 #include <array>
 #include <cstdint>
@@ -19,7 +20,7 @@ struct ScenePattern
 {
     int length = 16;      // steps
     bool hasContent = false;
-    std::array<std::uint64_t, core::kTracks> triggers {}; // bit s: step s of the track has a trigger (steps 0–63)
+    std::array<core::StepMask, core::kTracks> triggers {}; // bit s: step s of the track has a trigger (steps 0–127)
 };
 struct SceneSlot
 {

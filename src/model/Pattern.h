@@ -1,4 +1,4 @@
-// Patterns, step cells and step locks (plan §4.1). A pattern always holds 16 tracks × 64 cells; `length` only limits
+// Patterns, step cells and step locks (plan §4.1). A pattern always holds 16 tracks × 128 cells; `length` only limits
 // playback. Locks are sparse, one record per locked (step, track, slot), kept sorted.
 #pragma once
 
@@ -13,7 +13,7 @@
 
 namespace model
 {
-struct StepCell // 4 bytes: 16 × 64 cells × 16 patterns × 16 scenes = 1 MB a project
+struct StepCell // 4 bytes: 16 × 128 cells × 16 patterns × 16 scenes = 2 MB a project
 {
     Trig trig = Trig::Off;
     std::uint8_t velocity = 127; // 1–127
@@ -42,7 +42,7 @@ using TrackSteps = std::array<StepCell, core::kStepsPerPattern>;
 
 struct Pattern
 {
-    int length = 16; // 4–64 (A p.83); files may hold 1–64
+    int length = 16; // 4–128 (A p.83: 4–64 on the stock); stock files hold 1–64
     std::array<bool, core::kTracks> trackMutes {}, trackSolos {};
     std::array<TrackSteps, core::kTracks> cells {}; // cells[track][step] (track-major, as the stock StepData)
     std::vector<StepLock> locks {};                 // sorted by (step, track, slot), no duplicates

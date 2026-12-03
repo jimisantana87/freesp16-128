@@ -19,7 +19,7 @@ target_link_libraries(freesp16 PRIVATE app::app app::plugin)
 
 # The app-info ELF note (.note.appinfo): the name, version and 128 x 128 icon (resources/icons/app-icon.png) the boot
 # menu shows without running the program (the boot menu's docs/apps.md). deck_app_info(): deck's cmake/DeckApp.cmake.
-deck_app_info(freesp16 NAME freesp16 VERSION ${PROJECT_VERSION} ID org.freesp16.app
+deck_app_info(freesp16 NAME freesp16-128 VERSION ${PROJECT_VERSION} ID org.freesp16.app
               ICON ${PROJECT_SOURCE_DIR}/resources/icons/app-icon.png)
 app_target_defaults(freesp16)
 deck_deliverable(freesp16)

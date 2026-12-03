@@ -6,8 +6,10 @@
 //             values, and the ADD PARAMETER list. A slot missing here has no lane.
 //   lanes     bit s = lock slot s holds a lock on one of the pattern's steps
 //   added     bit s = a lane added with ADD PARAMETER that holds no point yet (popup `motion.addParameter`)
-// The lock values themselves are read through ParamSource::lockOf(key, trackScope, step 1–64).
+// The lock values themselves are read through ParamSource::lockOf(key, trackScope, step 1–128).
 #pragma once
+
+#include "core/StepMask.h"
 
 #include <cstdint>
 #include <span>
@@ -24,11 +26,11 @@ struct MotionSlot
 
 struct MotionView
 {
-    int length = 16;             // lint-ok: a default pattern length, not a count. The pattern's steps (≤ 64)
+    int length = 16;             // lint-ok: a default pattern length, not a count. The pattern's steps (≤ 128)
     std::uint64_t lanes = 0;     // bit s = lock slot s holds a lock on one of the pattern's steps
-    std::uint64_t stepsMask = 0; // bit s = step s (0-based) holds at least one lock
+    core::StepMask stepsMask {}; // bit s = step s (0-based) holds at least one lock
     std::uint64_t added = 0;     // bit s = lane added with ADD PARAMETER, no point yet
     std::span<const MotionSlot> slots{};
-    int playStep = 0; // 1–64 while the transport plays this pattern, 0 = none
+    int playStep = 0; // 1–128 while the transport plays this pattern, 0 = none
 };
 } // namespace gui::screens

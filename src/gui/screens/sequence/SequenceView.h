@@ -13,9 +13,9 @@ namespace gui::screens
 {
 struct SequenceView
 {
-    int length = kStepsPerBar;                                 // pattern length in steps (4–64)
+    int length = kStepsPerBar;                                 // pattern length in steps (4–128)
     std::array<StepCellView, core::kStepsPerPattern> cells {}; // the selected track's steps (0-based)
-    int playStep = 0;                                          // 1–64 while the transport plays this pattern, 0 = none
+    int playStep = 0;                                          // 1–128 while the transport plays this pattern, 0 = none
     float playFraction = 0;                                    // position inside the playing step 0–1
 };
 } // namespace gui::screens

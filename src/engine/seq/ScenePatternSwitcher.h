@@ -118,7 +118,7 @@ public:
     void setContinue(bool) noexcept;                              // SCN-025: false = RESTART (default)
     void setSceneBpm(int scene, float bpmOrZero) noexcept;        // SCN-004: 0 = the scene has no BPM
     void setFollowSceneBpm(bool) noexcept;                        // policy APPLY (ASK / IGNORE: false)
-    void setPatternLength(int scene, int pattern, int steps) noexcept; // 1–64 (the UI enforces 4–64)
+    void setPatternLength(int scene, int pattern, int steps) noexcept; // 1–128 (the UI enforces 4–128)
     void setPatternMuteSolo(int scene, int pattern, std::uint16_t mute, std::uint16_t solo) noexcept; // SCN-011/012
 
     // ---- step 5 ----

@@ -86,7 +86,7 @@ TEST_CASE("Frame area: SCENE MANAGER commands and view")
     const auto revision = v.revision;
     REQUIRE(v.scenes.size() == 16);
     CHECK(v.scenes[0].patterns[0].hasContent);
-    CHECK(v.scenes[0].patterns[0].triggers[3] == ((1ull << 0) | (1ull << 9)));
+    CHECK(v.scenes[0].patterns[0].triggers[3] == (core::StepMask::of(0) | core::StepMask::of(9)));
     CHECK_FALSE(v.scenes[1].hasContent);
 
     REQUIRE(r.cmd("scene.copy", 0));

@@ -319,13 +319,13 @@ struct FrameState
                     dst.hasContent = false;
                     for (int t = 0; t < core::kTracks; ++t)
                     {
-                        std::uint64_t bits = 0;
+                        core::StepMask bits {};
                         const auto& cells = src.cells[at(t)];
                         for (int st = 0; st < core::kStepsPerPattern; ++st)
                             if (cells[at(st)].trig == model::Trig::Full || cells[at(st)].trig == model::Trig::Half)
-                                bits |= std::uint64_t {1} << st;
+                                bits.set(st);
                         dst.triggers[at(t)] = bits;
-                        dst.hasContent = dst.hasContent || bits != 0;
+                        dst.hasContent = dst.hasContent || bits.any();
                     }
                 }
             }

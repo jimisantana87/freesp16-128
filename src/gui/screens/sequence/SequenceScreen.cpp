@@ -6,7 +6,7 @@
 //     turning a lockable column still locks (UID-759, the shell's hold + turn); a release after such a turn does not
 //     toggle the target. A tap on a cell toggles its target; a long-press (≥ 500 ms) holds the step.
 //   - Columns 1–3 act on the targets (UID-755, SEQ-038): while targets exist the columns show the targets' value
-//     (`—` when they differ, UID-760) and a turn writes each target's lock (ParamSource::setLock, pattern step 1–64;
+//     (`—` when they differ, UID-760) and a turn writes each target's lock (ParamSource::setLock, pattern step 1–128;
 //     offsets relative to each target, counts and speeds stepped from the first); with no target the shell edits the
 //     track values, which apply to every unlocked step.
 //   - SHIFT (column 4, relative) rotates the track's triggers inside SHIFT AREA (BAR = the shown bar, ALL = the
@@ -17,6 +17,8 @@
 // seq.shift has no catalogue row (v1 kept it as a parameter): a screen-local column.
 #include "gui/screens/sequence/SequenceView.h"
 
+#include "core/BarPages.h"
+#include "core/StepMask.h"
 #include "deck/boards/sp16/Controls.h"
 #include "gui/core/Layout.h"
 #include "gui/core/Owners.h"
@@ -47,9 +49,9 @@ constexpr float kRowY = L::contentBottom - 96; // the button row: 88 tall, 8 abo
 constexpr RectF kTriggerType {16, kRowY, 472, 88}, kBar {504, kRowY, 488, 88}, kClear {1008, kRowY, 120, 88},
     kQuantize {1144, kRowY, 120, 88};
 constexpr std::string_view kTypes[] = {"FULL", "HALF", "PARAM"};
-constexpr std::string_view kBars[] = {"BAR1", "BAR2", "BAR3", "BAR4"};
+constexpr std::string_view kBars[] = {"1", "2", "3", "4", "5", "6", "7", "8"}; // 488 lpx: eight 61 lpx segments
 constexpr std::string_view kColumnIds[3] = {"seq.offset", "seq.retriggerCount", "seq.retriggerSpeed"};
-constexpr int kTargetColumns = 3, kColShift = 3, kBarsMax = core::kStepsPerPattern / kStepsPerBar;
+constexpr int kTargetColumns = 3, kColShift = 3, kBarsMax = core::kBarsPerPattern;
 constexpr double kLongPressMs = 500;
 constexpr std::uint16_t kBarMask = 0xFFFFu; // lint-ok: one bar's step bits
 
@@ -92,14 +94,14 @@ public:
         SegmentedModel type {kTypes, triggerType(), 0, "TRIGGER TYPE", 0, focus_ == 0};
         Segmented::draw(dl, ctx, kTriggerType, type);
         const int bars = barCount();
-        SegmentedModel shown {kBars, bar() - 1, static_cast<std::uint32_t>(0xF & ~((1u << bars) - 1)), "BAR", 0,
+        SegmentedModel shown {kBars, bar() - 1, static_cast<std::uint32_t>(0xFFu & ~((1u << bars) - 1)), "BAR", 0,
                               focus_ == 1};
         Segmented::draw(dl, ctx, kBar, shown);
         Button::draw(dl, ctx, kClear, {"CLEAR", ButtonStyle::Plain, false, pressed_ == 2, focus_ == 2, "TRIGGERS"});
         Button::draw(dl, ctx, kQuantize, {"QUANTIZE", ButtonStyle::Plain, false, pressed_ == 3, focus_ == 3});
     }
 
-    bool dirty(double) const override { return targets_ != 0 || (host_ != nullptr && host_->state().playing); }
+    bool dirty(double) const override { return targets_.any() || (host_ != nullptr && host_->state().playing); }
 
     bool handle(const hal::ControlEvent& e, UiContext& ctx) override
     {
@@ -112,7 +114,9 @@ public:
         }
         if (e.kind == Kind::Press && e.control >= sp16::Control::Bar1 && e.control <= sp16::Control::Bar4)
         {
-            selectBar(static_cast<int>(e.control) - static_cast<int>(sp16::Control::Bar1) + 1);
+            // Four keys, up to eight bars: the lit key again turns the page (core/BarPages.h).
+            selectBar(core::pagedBar(static_cast<int>(e.control) - static_cast<int>(sp16::Control::Bar1) + 1, bar(),
+                                     barCount()));
             return true;
         }
         if (e.control == sp16::Control::Selector && e.kind == Kind::Turn)
@@ -137,13 +141,13 @@ public:
     }
     void stripColumn(int column, ParamColumnModel& c) const override
     {
-        if (column >= kTargetColumns || targets_ == 0 || host_ == nullptr || host_->state().stepHeld > 0)
+        if (column >= kTargetColumns || targets_.none() || host_ == nullptr || host_->state().stepHeld > 0)
             return;
         float first = 0;
         bool mixed = false;
         int n = 0;
         for (int i = 0; i < core::kStepsPerPattern; ++i)
-            if ((targets_ >> i & 1u) != 0)
+            if (targets_.test(i))
             {
                 const float v = targetValue(column, i);
                 if (n++ == 0)
@@ -176,7 +180,7 @@ public:
             host_->command({"seq.shift", track, all ? -1 : bar() - 1, detents});
             return true;
         }
-        if (column >= kTargetColumns || targets_ == 0)
+        if (column >= kTargetColumns || targets_.none())
             return false; // no target: the shell edits the track value
         // The targets' new values: OFF SET relative to each target's own, counts and speeds stepped from the first.
         const std::string_view key = kColumnIds[static_cast<std::size_t>(column)];
@@ -184,7 +188,7 @@ public:
         float first = 0;
         bool seen = false;
         for (int i = 0; i < core::kStepsPerPattern; ++i)
-            if ((targets_ >> i & 1u) != 0)
+            if (targets_.test(i))
             {
                 const float own = targetValue(column, i);
                 if (! seen)
@@ -229,7 +233,7 @@ private:
         m.muted = st.tracks[static_cast<std::size_t>((t - 1) & (core::kTracks - 1))].muted;
         for (int n = 0; n < kStepsPerBar; ++n)
             m.cells[static_cast<std::size_t>(n)] = v.cells[static_cast<std::size_t>(firstStep() + n)];
-        m.targets = static_cast<std::uint16_t>(targets_ >> firstStep() & kBarMask);
+        m.targets = targets_.bits16(firstStep());
         const bool phase = std::fmod(nowMs, 500.0) < 250.0; // target marks flash at 2 Hz (UID-755)
         m.flashing = phase ? m.targets : 0;
         m.heldStep = st.stepHeld;
@@ -281,7 +285,7 @@ private:
     {
         return host_->values().lockOf(kColumnIds[static_cast<std::size_t>(k)], host_->state().trackScope(), firstStep() + n, v);
     }
-    void toggleTarget(int n) { targets_ ^= std::uint64_t {1} << (firstStep() + n - 1); }
+    void toggleTarget(int n) { targets_.flip(firstStep() + n - 1); }
     void selectBar(int b)
     {
         if (b >= 1 && b <= barCount())
@@ -314,7 +318,7 @@ private:
     // The steps an action works on: the shown bar's targets, else every step of the bar (bit n = step n + 1).
     std::uint16_t barSteps() const noexcept
     {
-        const auto shown = static_cast<std::uint16_t>(targets_ >> firstStep() & kBarMask);
+        const auto shown = targets_.bits16(firstStep());
         return shown != 0 ? shown : kBarMask;
     }
 
@@ -415,7 +419,7 @@ private:
 
     ScreenHost* host_;
     mutable StepGridModel model_ {};
-    std::uint64_t targets_ = 0; // bit s = pattern step s (0-based) is a target
+    core::StepMask targets_ {}; // bit s = pattern step s (0-based) is a target
     int focus_ = 0;             // TRIGGER TYPE has the focus on entry (mockup)
     int pressed_ = -1;
     int pressStep_ = 0;

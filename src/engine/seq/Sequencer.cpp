@@ -29,8 +29,8 @@ Sequencer::Sequencer() noexcept = default;
 
 void Sequencer::clearSuppress() noexcept
 {
-    suppress_.fill(0);
-    suppressNext_.fill(0);
+    suppress_.fill({});
+    suppressNext_.fill({});
     supBase_ = 0;
 }
 
@@ -41,8 +41,8 @@ void Sequencer::advancePass(long long pass) noexcept
     if (pass == supBase_ + 1)
         suppress_ = suppressNext_;
     else
-        suppress_.fill(0);
-    suppressNext_.fill(0);
+        suppress_.fill({});
+    suppressNext_.fill({});
     supBase_ = pass;
 }
 
@@ -323,7 +323,7 @@ void Sequencer::emit(const Where& w, double a, double b, bool current, notes::No
     const double offsetPpq = kStepPpq / kOffsetsPerStep;
     const auto& offsets = trackOffset_[static_cast<std::size_t>(w.scene)];
     const auto& gates = gate_[static_cast<std::size_t>(w.scene)];
-    std::uint64_t noBits = 0;
+    core::StepMask noBits {};
 
     for (int n = nLo; n < nHi; ++n)
     {
@@ -332,7 +332,7 @@ void Sequencer::emit(const Where& w, double a, double b, bool current, notes::No
         const auto& row = pd->cells[static_cast<std::size_t>(s)];
         for (int t = 0; t < kTracks; ++t)
         {
-            if ((pd->triggerMask[static_cast<std::size_t>(t)] >> s & 1u) == 0)
+            if (! pd->triggerMask[static_cast<std::size_t>(t)].test(s))
                 continue;
             const StepCell& c = row[static_cast<std::size_t>(t)];
             const int off = c.ownOffset() ? c.offset24 : offsets[static_cast<std::size_t>(t)];
@@ -345,9 +345,9 @@ void Sequencer::emit(const Where& w, double a, double b, bool current, notes::No
                 auto& rec = pass == supBase_       ? suppress_[static_cast<std::size_t>(t)]
                             : pass == supBase_ + 1 ? suppressNext_[static_cast<std::size_t>(t)]
                                                    : noBits;
-                if ((rec >> s & 1u) != 0)
+                if (rec.test(s))
                 {
-                    rec &= ~(std::uint64_t {1} << s); // the live hit already sounded this pass
+                    rec.reset(s); // the live hit already sounded this pass
                     continue;
                 }
                 if ((erase_ >> t & 1u) != 0)
@@ -420,7 +420,7 @@ void Sequencer::onLiveHit(const notes::NoteEvent& e, bool pitched) noexcept
         // SEQ-047: the first hit while stopped starts the transport and is recorded on step 1 (it sounded now, so
         // step 1 must not sound again when the pass starts).
         startRequest_ = true;
-        suppress_[static_cast<std::size_t>(track)] |= 1u;
+        suppress_[static_cast<std::size_t>(track)].set(0);
         push(EngineEvent::Kind::RecordedHit, track, 0, e.velocity, 0, EngineEvent::kOriginLive, pitch, cur_.scene,
              cur_.pattern);
         return;
@@ -467,11 +467,10 @@ void Sequencer::record(int track, int velocity, double hitPpq, const Where& w, b
     {
         const long long n = static_cast<long long>(passBase) + q.step + (q.wrapped ? len : 0); // its grid index
         const long long pass = w.pass + floorDiv(n, len);
-        const auto bit = std::uint64_t {1} << q.step;
         if (pass == supBase_)
-            suppress_[static_cast<std::size_t>(track)] |= bit;
+            suppress_[static_cast<std::size_t>(track)].set(q.step);
         else if (pass == supBase_ + 1)
-            suppressNext_[static_cast<std::size_t>(track)] |= bit;
+            suppressNext_[static_cast<std::size_t>(track)].set(q.step);
     }
     push(EngineEvent::Kind::RecordedHit, track, q.step, velocity, q.offset24, origin, pitch, w.scene, w.pattern);
 }
