@@ -1,12 +1,16 @@
 # Unit build: on a push to a branch (or by hand), builds the SP-16 binary in the toolchain container exactly as
 # release.yml does (deck at the pinned commit, its toolchains/sp16 image cached between runs) and uploads the stripped
-# binary as the "freesp16-unit-armel" artifact, without publishing a release.
+# binary as the "freesp16-unit-armel" artifact and, on main, as a prerelease (unit-<commit>) whose assets download
+# from the releases page.
 name: unit-build
 
 on:
   push:
     branches: ["**"]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 env:
   TOOLCHAIN_IMAGE: sp16-toolchain:v2-gcc13
@@ -48,3 +52,14 @@ jobs:
             deliverables/unit-armel/freesp16
             deliverables/unit-armel/freesp16.sha256
           if-no-files-found: error
+      - name: Prerelease (main)
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="unit-${GITHUB_SHA::7}"
+          cp deliverables/unit-armel/freesp16 freesp16
+          (cd deliverables/unit-armel && sha256sum freesp16) > freesp16.sha256
+          gh release create "$tag" freesp16 freesp16.sha256 --prerelease --target "$GITHUB_SHA" \
+            --title "freesp16-128 build ${GITHUB_SHA::7}" \
+            --notes "SP-16 binary of commit ${GITHUB_SHA::7}: copy \`freesp16\` to the root of the boot-menu stick (it replaces freesp16; projects and settings stay)."
