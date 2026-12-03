@@ -1,0 +1,346 @@
+// surface::LampRules and the lamp model (InputRouter::lamps): the state ladder, flashes, blinks and the brightness
+// preference; the pads, mode keys, transport keys and step keys of a lamp frame; staging on a hal::Panel.
+// Covers UI-150…159, A p.83 (a muted pad is not lit as audible: off, or at MUTE LED BRIGHTNESS).
+#include "deck/boards/sp16/Controls.h"
+#include "surface/InputRouter.h"
+#include "surface/LampRules.h"
+
+#include "deck/hal/Input.h"
+#include "edit/CommandBus.h"
+#include "edit/Commands.h"
+#include "model/Project.h"
+#include "params/Params.h"
+#include "surface/ShellPort.h"
+
+#include <catch_amalgamated.hpp>
+
+#include <map>
+
+using hal::Control;
+using namespace surface;
+
+namespace
+{
+struct Shell final : ShellPort
+{
+    int selected = 0;
+    void forward(const hal::ControlEvent&, double) override {}
+    int selectedTrack() const override { return selected; }
+    void selectTrack(int t) override { selected = t; }
+    int bar = 0;
+    int shownBar() const override { return bar; }
+    void showBar(int b) override { bar = b; }
+    bool showing(Destination) const override { return false; }
+    void open(Destination) override {}
+    void back() override {}
+};
+
+struct Panel final : hal::Panel
+{
+    std::map<Control, std::pair<hal::Rgb, int>> lamps;
+    int commits = 0;
+    hal::PanelCaps caps() const noexcept override { return {}; }
+    base::Result<void> start(hal::TriggerSink*) override { return {}; }
+    void stop() override {}
+    bool pop(hal::ControlEvent&) noexcept override { return false; }
+    void setLamp(Control c, hal::Rgb rgb, std::uint8_t level) noexcept override { lamps[c] = {rgb, level}; }
+    void commitLamps() noexcept override { ++commits; }
+};
+
+struct Rig
+{
+    edit::CommandBus bus;
+    domain::Performer perf {bus, nullptr};
+    Shell shell;
+    InputRouter router {perf, shell};
+    LampFrame frame() const
+    {
+        LampFrame f;
+        router.lamps(f, LampFeed {}, 0.0);
+        return f;
+    }
+    void tap(Control c)
+    {
+        hal::ControlEvent e;
+        e.control = c;
+        e.value = 100;
+        router.handle(e, 0.0);
+        e.kind = hal::ControlEvent::Kind::Release;
+        router.handle(e, 0.0);
+    }
+};
+} // namespace
+
+TEST_CASE("resolve: steady levels, blinks, a flash easing back, the brightness preference")
+{
+    CHECK(resolve({LampMode::Off, 0xFF0000}, 0).level == 0);
+    CHECK(resolve({LampMode::On, 0xFF0000}, 0).level == 255);
+    CHECK(resolve({LampMode::Dim, 0xFF0000}, 0).level == kDimLevel);
+    CHECK(resolve({LampMode::On, 0}, 0).level == 0); // no colour: dark
+    const LampState blink {LampMode::BlinkSlow, 0xFFFFFF, 0};
+    CHECK(resolve(blink, 100).level == 255);
+    CHECK(resolve(blink, 300).level == 0);
+    LampState flash {LampMode::Flash, 0x0000FF, 1000, 255, LampMode::Dim};
+    const auto at = resolve(flash, 1000);
+    CHECK(at.level == 255);
+    CHECK(at.rgb == lampcolour::white);
+    const auto later = resolve(flash, 1000 + kFlashMs);
+    CHECK(later.level == kDimLevel);
+    CHECK(later.rgb == 0x0000FF);
+    CHECK(resolve({LampMode::On, 0xFF0000}, 0, LampBrightness::Dimmed1).level == 128);
+    CHECK(resolve({LampMode::Faint, 0xFF0000}, 0, LampBrightness::Dimmed3).level >= 1); // faint never goes dark
+}
+
+TEST_CASE("the pad ladder: muted off, solo-silenced faint, selected on, others dim, soloed breathes, a hit flashes")
+{
+    PadLamp p;
+    p.rgb = 0xFF0000;
+    CHECK(padLamp(LampPadMode::Play, p).mode == LampMode::Dim); // an empty track lights like the others
+    p.hasContent = true;
+    CHECK(padLamp(LampPadMode::Play, p).mode == LampMode::Dim);
+    p.selected = true;
+    CHECK(padLamp(LampPadMode::Play, p).mode == LampMode::On);
+    p.muted = true;
+    CHECK(padLamp(LampPadMode::Mute, p).mode == LampMode::Off); // a muted pad is off, not faint (A p.83)
+    CHECK(resolve(padLamp(LampPadMode::Mute, p), 0).level == 0);
+    p.muted = false;
+    p.anySolo = true;
+    CHECK(padLamp(LampPadMode::Play, p).mode == LampMode::Faint);
+    p.soloed = true;
+    CHECK(padLamp(LampPadMode::Play, p).mode == LampMode::Pulse);
+    p.lastHitMs = 5;
+    CHECK(padLamp(LampPadMode::Play, p).mode == LampMode::Flash);
+    PadLamp slice;
+    slice.rgb = 0xFF0000;
+    slice.inSlices = false;
+    CHECK(padLamp(LampPadMode::Slice, slice).mode == LampMode::Off);
+    PadLamp scale;
+    scale.rgb = 0xFF0000;
+    scale.root = false;
+    CHECK(padLamp(LampPadMode::Scale, scale).mode == LampMode::Dim); // SCALE shows the layout even when empty
+}
+
+// The same ladder in every mode that shows the tracks (PLAY, TRACK, MUTE, MUTE held): an empty track lit without the
+// hit flash, a muted pad off (soloed, selected or hit alike), a pad silenced by another track's solo faint.
+TEST_CASE("the pad ladder: an empty track lights without flashing; a muted pad is off in every track mode")
+{
+    for (const auto mode : {LampPadMode::Play, LampPadMode::Track, LampPadMode::Mute, LampPadMode::Solo})
+    {
+        CAPTURE(static_cast<int>(mode));
+        PadLamp e {false, 0x30A0FF}; // an empty track
+        CHECK(padLamp(mode, e).mode == LampMode::Dim);
+        e.lastHitMs = 1000; // pressed: nothing plays, no flash
+        CHECK(padLamp(mode, e).mode == LampMode::Dim);
+        e.selected = true;
+        CHECK(padLamp(mode, e).mode == LampMode::On);
+        e.muted = true; // a muted empty track: off, so the mute shows
+        CHECK(padLamp(mode, e).mode == LampMode::Off);
+
+        PadLamp p {true, 0x30A0FF};
+        p.lastHitMs = 1000;
+        CHECK(padLamp(mode, p).mode == LampMode::Flash);
+        p.muted = true; // a hit never lights a muted pad
+        CHECK(padLamp(mode, p).mode == LampMode::Off);
+        CHECK(resolve(padLamp(mode, p), 1000).level == 0);
+        p.soloed = p.anySolo = true; // muted wins over soloed: off, no breath
+        CHECK(padLamp(mode, p).mode == LampMode::Off);
+        p.muted = p.soloed = false; // silenced by a solo elsewhere: the smallest light, at every brightness
+        CHECK(padLamp(mode, p).mode == LampMode::Faint);
+        CHECK(resolve(padLamp(mode, p), 1000).level == kFaintLevel);
+        CHECK(resolve(padLamp(mode, p), 1000, LampBrightness::Dimmed3).level >= 1);
+    }
+    PadLamp n {true, 0x30A0FF}; // SCALE: the selected track muted, every note off
+    n.muted = true;
+    CHECK(padLamp(LampPadMode::Scale, n).mode == LampMode::Off);
+    PadLamp s {false, 0x30A0FF}; // SLICE: a pad without a slice stays dark; a slice lights and flashes, empty or not
+    s.inSlices = false;
+    CHECK(padLamp(LampPadMode::Slice, s).mode == LampMode::Off);
+    s.inSlices = true;
+    s.lastHitMs = 0;
+    CHECK(padLamp(LampPadMode::Slice, s).mode == LampMode::Flash);
+}
+
+// MUTE LED BRIGHTNESS (lamps.mutedBrightness): OFF keeps a muted pad dark; the other settings light it steadily in its
+// track colour at one level, in every mode that shows the track, selected, hit or empty; under a solo it is dark, so a
+// mute toggle there always changes the light; PAD/BUTTON BRIGHTNESS scales it like any lamp and never puts it out.
+TEST_CASE("the pad ladder: MUTE LED BRIGHTNESS lights a muted pad at its own level")
+{
+    REQUIRE(kMutedPadLevels.size() == 5); // OFF, FAINT, LOW, MEDIUM, HIGH
+    CHECK(mutedPadLevel(0) == 0);
+    CHECK(mutedPadLevel(1) == kFaintLevel); // FAINT: the light a solo elsewhere leaves
+    CHECK(mutedPadLevel(-1) == 0);          // out of range: OFF
+    CHECK(mutedPadLevel(5) == 0);
+    for (std::size_t i = 1; i < kMutedPadLevels.size(); ++i)
+        CHECK(kMutedPadLevels[i] > kMutedPadLevels[i - 1]); // each step brighter
+    CHECK(kMutedPadLevels.back() < kDimLevel);              // HIGH: still dimmer than an audible pad
+    for (const auto mode : {LampPadMode::Play, LampPadMode::Track, LampPadMode::Mute, LampPadMode::Solo,
+                            LampPadMode::Slice, LampPadMode::Scale})
+        for (int setting = 1; setting <= 4; ++setting)
+        {
+            CAPTURE(static_cast<int>(mode), setting);
+            const auto level = mutedPadLevel(setting);
+            PadLamp p {true, 0x30A0FF};
+            p.muted = true;
+            p.mutedLevel = level;
+            const auto lamp = padLamp(mode, p);
+            CHECK(lamp.mode == (setting == 1 ? LampMode::Faint : LampMode::Level));
+            CHECK(lamp.rgb == 0x30A0FF); // the track colour
+            CHECK(resolve(lamp, 0).level == level);
+            p.selected = true; // selected, hit, empty: the same steady light (no full or flash)
+            p.lastHitMs = 0;
+            CHECK(padLamp(mode, p).mode == lamp.mode);
+            CHECK(resolve(padLamp(mode, p), 0).level == level);
+            CHECK(resolve(padLamp(mode, p), 0.5 * kPulseMs).level == level);
+            p.hasContent = false;
+            CHECK(resolve(padLamp(mode, p), 0).level == level);
+            const auto dimmest = resolve(lamp, 0, LampBrightness::Dimmed3).level; // PAD/BUTTON BRIGHTNESS
+            CHECK(dimmest > 0);
+            CHECK(dimmest <= level);
+            p.anySolo = true; // a solo (elsewhere or its own): dark, unlike the faint pad the solo silences
+            CHECK(padLamp(mode, p).mode == LampMode::Off);
+            p.anySolo = false;
+            p.mutedLevel = 0; // OFF: dark again
+            CHECK(padLamp(mode, p).mode == LampMode::Off);
+        }
+    PadLamp s {true, 0x30A0FF}; // SLICE: a pad without a slice stays dark whatever the setting
+    s.muted = true;
+    s.mutedLevel = mutedPadLevel(4);
+    s.inSlices = false;
+    CHECK(padLamp(LampPadMode::Slice, s).mode == LampMode::Off);
+    PadLamp u {true, 0x30A0FF}; // an unmuted pad ignores it
+    u.mutedLevel = mutedPadLevel(4);
+    CHECK(padLamp(LampPadMode::Track, u).mode == LampMode::Dim);
+    u.anySolo = true; // silenced by a solo elsewhere: still faint, not the mute level
+    CHECK(padLamp(LampPadMode::Track, u).mode == LampMode::Faint);
+}
+
+TEST_CASE("lamp frame: pads by track, mode keys one-hot, REC / PLAY, the step entry bar")
+{
+    Rig r;
+    // Tracks without a sample are empty: give two of them a type that needs none (THRU).
+    r.bus.execute(std::make_unique<edit::SetParam>(params::ParamId::TrackType,
+                                                   core::Scope::ofTrack(core::SceneIndex {0}, core::TrackIndex {0}), 1.0));
+    r.bus.execute(std::make_unique<edit::SetParam>(params::ParamId::TrackType,
+                                                   core::Scope::ofTrack(core::SceneIndex {0}, core::TrackIndex {1}), 1.0));
+    r.perf.toggleMute(0, 1);
+    r.perf.toggleMute(0, 3); // an empty track muted
+    auto f = r.frame();
+    CHECK(f[sp16::Control::Pad1].mode == LampMode::On);  // selected
+    CHECK(f[sp16::Control::Pad2].mode == LampMode::Off); // muted (A p.83): off
+    CHECK(f[sp16::Control::Pad3].mode == LampMode::Dim); // empty: lit like the others
+    CHECK(f[sp16::Control::Pad4].mode == LampMode::Off); // empty and muted: the mute shows
+    CHECK(f[sp16::Control::Pad1].rgb == ledColour(0));
+    // MUTE LED BRIGHTNESS (SurfaceOptions::mutedPadLevel): the muted pads at its level, the others as before.
+    auto o = r.router.options();
+    o.mutedPadLevel = mutedPadLevel(3); // MEDIUM
+    r.router.setOptions(o);
+    f = r.frame();
+    CHECK(f[sp16::Control::Pad2].mode == LampMode::Level);
+    CHECK(f[sp16::Control::Pad2].level == mutedPadLevel(3));
+    CHECK(f[sp16::Control::Pad2].rgb == ledColour(1));
+    CHECK(f[sp16::Control::Pad4].mode == LampMode::Level);
+    CHECK(f[sp16::Control::Pad1].mode == LampMode::On);
+    CHECK(f[sp16::Control::Pad3].mode == LampMode::Dim);
+    o.mutedPadLevel = 0;
+    r.router.setOptions(o);
+    f = r.frame();
+    CHECK(f[sp16::Control::Pad2].mode == LampMode::Off);
+    CHECK(f[sp16::Control::PadModeMute].mode == LampMode::Off);
+    r.tap(sp16::Control::PadModeMute);
+    r.tap(sp16::Control::Rec);
+    r.tap(sp16::Control::Play);
+    f = r.frame();
+    CHECK(f[sp16::Control::PadModeMute].mode == LampMode::On);
+    CHECK(f[sp16::Control::PadModeTrack].mode == LampMode::Off);
+    CHECK(f[sp16::Control::Rec].mode == LampMode::On);
+    CHECK(f[sp16::Control::Rec].rgb == lampcolour::red);
+    CHECK(f[sp16::Control::Play].mode == LampMode::On);
+    r.perf.setStepTrigger(0, 0, 0, 2, true);
+    f = r.frame();
+    CHECK(f[sp16::Control::Step3].mode == LampMode::On);
+    CHECK(f[sp16::Control::Step4].mode == LampMode::Off);
+    CHECK(f[sp16::Control::Bar1].mode == LampMode::On); // the shown bar, inside the length
+    CHECK(f[sp16::Control::Bar2].mode == LampMode::Off);
+}
+
+TEST_CASE("lamp frame: PATTERN mode shows the current, pending and recorded patterns")
+{
+    Rig r;
+    r.perf.setStepTrigger(0, 5, 0, 0, true);
+    r.tap(sp16::Control::Pattern);
+    r.tap(sp16::Control::Step3); // request pattern 3
+    auto f = r.frame();
+    CHECK(f[sp16::Control::Pattern].mode == LampMode::On);
+    CHECK(f[sp16::Control::Step1].mode == LampMode::On);       // current
+    CHECK(f[sp16::Control::Step3].mode == LampMode::BlinkSlow); // pending (SCN-022)
+    CHECK(f[sp16::Control::Step6].mode == LampMode::Dim);       // has triggers
+    CHECK(f[sp16::Control::Step7].mode == LampMode::Off);
+}
+
+TEST_CASE("lamp frame: locked steps show; the BAR keys keep the length in PATTERN mode")
+{
+    Rig r;
+    r.perf.setPatternLength(0, 0, 32);
+    r.perf.setStepTrigger(0, 0, 0, 0, true); // a trigger
+    r.perf.setStepTrigger(0, 0, 0, 1, true); // a trigger with a lock
+    const auto lock = [&](int step) {
+        r.bus.execute(std::make_unique<edit::SetStepLock>(
+            edit::StepAt {core::SceneIndex {0}, core::PatternIndex {0}, core::TrackIndex {0}, step}, model::LockSlot::Pitch,
+            edit::SetStepLock::Lock {100.0}));
+    };
+    lock(1);
+    lock(2); // a lock without a trigger
+    auto f = r.frame();
+    CHECK(f[sp16::Control::Step1].mode == LampMode::On);
+    CHECK(f[sp16::Control::Step2].mode == LampMode::Pulse);
+    CHECK(f[sp16::Control::Step3].mode == LampMode::Dim);
+    CHECK(f[sp16::Control::Step3].rgb == lampcolour::white);
+    CHECK(f[sp16::Control::Step4].mode == LampMode::Off);
+    r.tap(sp16::Control::Pattern);
+    f = r.frame();
+    CHECK(f[sp16::Control::Bar1].mode == LampMode::On); // two bars, the first shown
+    CHECK(f[sp16::Control::Bar2].mode == LampMode::Dim);
+    CHECK(f[sp16::Control::Bar3].mode == LampMode::Off);
+}
+
+TEST_CASE("lamp frame: the sequencer flashes the pad each step sounds on (its track, its SCALE note)")
+{
+    Rig r;
+    r.bus.execute(std::make_unique<edit::SetParam>(params::ParamId::TrackType,
+                                                   core::Scope::ofTrack(core::SceneIndex {0}, core::TrackIndex {3}), 1.0));
+    r.perf.setStepTrigger(0, 0, 3, 2, true);
+    LampFeed feed;
+    feed.playing = true;
+    feed.playStep = 2;
+    feed.stepSinceMs = 1000.0;
+    LampFrame f;
+    r.router.lamps(f, feed, 1000.0);
+    CHECK(f[sp16::Control::Pad4].mode == LampMode::Flash); // track 4 triggers on step 3
+    CHECK(f[sp16::Control::Pad4].sinceMs == 1000.0);
+    CHECK(f[sp16::Control::Pad5].mode != LampMode::Flash);
+    // SCALE on the selected track: a step locked 4 semitones up flashes pad 5 (chromatic, AREA 0).
+    r.shell.selected = 3;
+    r.bus.execute(std::make_unique<edit::SetStepLock>(
+        edit::StepAt {core::SceneIndex {0}, core::PatternIndex {0}, core::TrackIndex {3}, 2}, model::LockSlot::Pitch,
+        edit::SetStepLock::Lock {4.0}));
+    r.tap(sp16::Control::PadModeScale);
+    f = {};
+    r.router.lamps(f, feed, 1000.0);
+    CHECK(f[sp16::Control::Pad5].mode == LampMode::Flash);
+    CHECK(f[sp16::Control::Pad1].mode != LampMode::Flash);
+}
+
+TEST_CASE("apply stages every lamp control on the panel and commits once")
+{
+    Rig r;
+    Panel panel;
+    LampFrame f;
+    f[sp16::Control::Play] = {LampMode::On, lampcolour::green};
+    apply(f, 0.0, LampBrightness::Normal, panel);
+    CHECK(panel.commits == 1);
+    REQUIRE(panel.lamps.count(sp16::Control::Play) == 1);
+    CHECK(panel.lamps[sp16::Control::Play].first == hal::Rgb {0x28, 0xF0, 0x3C});
+    CHECK(panel.lamps[sp16::Control::Play].second == 255);
+    CHECK(panel.lamps.count(sp16::Control::Knob1) == 0); // no lamp
+    CHECK(panel.lamps.count(sp16::Control::BarPosition2) == 1);
+}

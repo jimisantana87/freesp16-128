@@ -1,0 +1,22 @@
+# Build outputs
+/build/
+/out/
+/deliverables/
+/dist/
+# Never commit firmware, keys, update files, data images or session captures
+*.UPD
+*.upd
+*.key
+*.sqfs
+*.img
+*.prj
+private/
+# …except the vendored CLAP headers' own private/ (upstream clap/include/clap/private, MIT)
+!third_party/clap/include/clap/private/
+sessions/
+# Local tools
+.DS_Store
+__pycache__/
+*.pyc
+compile_commands.json
+.idea/
