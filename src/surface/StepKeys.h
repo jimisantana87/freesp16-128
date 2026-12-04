@@ -47,7 +47,7 @@ public:
     // A step key (1–16) press / release; true = the surface took it (a mode is on: nothing else may act on it).
     bool stepKey(int key, bool pressed);
     // A BAR key (1–4) press; true = taken.
-    bool barKey(int bar);
+    bool barKey(int bar, bool shift = false); // SHIFT: bar + 4 (bars 5–8)
     void knobTurned() noexcept { lockWritten_ = heldStep_ > 0; }
 
     KeyMode mode() const noexcept { return mode_; }

@@ -14,6 +14,15 @@ All notable changes to freesp16, newest first. The release notes and the files o
 - SEQUENCE shows BAR 1–8; SCENE MANAGER › SEQ. draws all eight bars and copies, pastes and deletes up to 8 bars;
   MOTION and the TRACK MENU's motion card cover all 128 steps.
 
+- **SHIFT + BAR 1–4 jumps straight to bars 5–8** (and sets 5–8 bars in pattern-length mode).
+- **SCENE MANAGER › SEQ.: tap a track's row to edit it.** The tapped track is selected and the tapped bar goes on the
+  step keys (a toast says which), so steps 65–128 of any track are one tap away. Dragging still moves the copy
+  selection.
+
+### Fixed
+- **DUCKER › SOURCE opens its TRACK 1–16 list.** A tap (or push) on an option with no popup of its own did nothing;
+  it now lists the option's values over its parameter.
+
 ### Changed
 - **Stock export keeps steps 1–64.** The stock's patterns hold 64 steps at most, so a longer pattern is exported with
   its first 64 steps and the report lists what was left out (triggers and locks after step 64). The freesp16 project

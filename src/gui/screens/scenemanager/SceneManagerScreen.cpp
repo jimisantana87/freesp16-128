@@ -419,10 +419,15 @@ public:
                 return tap(touch::x(e), touch::y(e));
             if (e.value == touch::kDrag && draggingSelection_)
             {
-                seqStartBar_ = std::clamp(static_cast<int>((touch::x(e) - kGx) / barW()), 0, seqGridBars() - 1);
+                const int bar = std::clamp(static_cast<int>((touch::x(e) - kGx) / barW()), 0, seqGridBars() - 1);
+                rowTapMoved_ = rowTapMoved_ || bar != seqStartBar_;
+                seqStartBar_ = bar;
                 return true;
             }
+            if (draggingSelection_ && ! rowTapMoved_ && rowTapTrack_ > 0)
+                editFromOverview(rowTapTrack_, seqStartBar_);
             draggingSelection_ = false; // up
+            rowTapTrack_ = 0;
             return true;
         }
         return false;
@@ -529,6 +534,17 @@ private:
     int seqGridBars() const { return seqBars() > core::kBarKeys ? core::kBarsPerPattern : core::kBarKeys; }
     float barW() const { return kGridW / static_cast<float>(seqGridBars()); }
     float stepW() const { return barW() / static_cast<float>(kStepsPerBar); }
+    // SEQ. is an overview (copy / paste / delete bars); a tap on a track's row picks what the step keys edit: that
+    // track is selected and its bar is the one the step keys show (BAR keys page 1–4 / 5–8). The pattern is the one
+    // the overview shows when it is the current one.
+    void editFromOverview(int track, int bar0)
+    {
+        shell_->selectTrack(track);
+        shell_->state().shownBar = std::clamp(bar0, 0, core::kBarsPerPattern - 1);
+        char text[64];
+        std::snprintf(text, sizeof text, "TRACK %d \u00b7 BAR %d ON THE STEP KEYS", track, bar0 + 1);
+        shell_->showToast(std::string_view(text));
+    }
     std::pair<int, int> seqSelection() const // first bar 0-based, bar count
     {
         const int bars = seqBars();
@@ -944,7 +960,15 @@ private:
             if (y >= 180 && y < 208 && x >= kGx && x < kGx + kGridW)
                 seqStartBar_ = static_cast<int>((x - kGx) / barW()); // a tap on a ruler bar moves the start (our choice)
             else if (y >= kRowY0 - 16 && y < kRowY0 + core::kTracks * kRowH && x >= kGx && x < kGx + kGridW)
+            {
                 draggingSelection_ = true; // a drag on the overview moves the selection's start bar (‹ › handle)
+                // A tap (no drag) on a track's row: that track, that bar on the step keys (editFromOverview).
+                const int bar = std::clamp(static_cast<int>((x - kGx) / barW()), 0, seqGridBars() - 1);
+                rowTapTrack_ = y >= kRowY0 ? std::clamp(static_cast<int>((y - kRowY0) / kRowH), 0, core::kTracks - 1) + 1 : 0;
+                rowTapMoved_ = false;
+                if (rowTapTrack_ > 0)
+                    seqStartBar_ = bar;
+            }
             else if (x >= 232 && x < 264 && y >= kRowY0 && y < kRowY0 + core::kTracks * kRowH)
                 setParam("sceneManager.seq.track", std::floor((y - kRowY0) / kRowH));
             return true;
@@ -1217,6 +1241,8 @@ private:
     int chosenTrack_ = 0;
     int seqStartBar_ = 0;
     bool draggingSelection_ = false;
+    int rowTapTrack_ = 0;      // 1–16: the row a tap went down on (SEQ.), 0 = the ruler / none
+    bool rowTapMoved_ = false; // the tap became a drag of the selection
     std::pair<int, int> pending_{0, 0};
     const StripSpec* boundStrip_ = nullptr;
     std::uint16_t trackMask_ = 0;

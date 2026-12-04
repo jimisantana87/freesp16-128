@@ -107,10 +107,19 @@ bool StepKeys::stepKey(int key, bool pressed)
     return false;
 }
 
-bool StepKeys::barKey(int bar)
+bool StepKeys::barKey(int bar, bool shift)
 {
     if (bar < 1 || bar > core::kBarKeys)
         return false;
+    // SHIFT + BAR n: bar n + 4 directly (n + 4 bars in length mode).
+    if (shift)
+    {
+        if (mode_ == KeyMode::Length)
+            perf_.setPatternLength(perf_.currentScene(), perf_.currentPattern(), (bar + core::kBarKeys) * kKeys);
+        else if (mode_ == KeyMode::Off && bar + core::kBarKeys <= bars())
+            shell_.showBar(bar + core::kBarKeys - 1);
+        return true;
+    }
     // Four keys, up to eight bars: the lit key again turns the page (core/BarPages.h).
     if (mode_ == KeyMode::Length)
         perf_.setPatternLength(perf_.currentScene(), perf_.currentPattern(),

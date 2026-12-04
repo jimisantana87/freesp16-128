@@ -115,8 +115,14 @@ public:
         if (e.kind == Kind::Press && e.control >= sp16::Control::Bar1 && e.control <= sp16::Control::Bar4)
         {
             // Four keys, up to eight bars: the lit key again turns the page (core/BarPages.h).
-            selectBar(core::pagedBar(static_cast<int>(e.control) - static_cast<int>(sp16::Control::Bar1) + 1, bar(),
-                                     barCount()));
+            const int key = static_cast<int>(e.control) - static_cast<int>(sp16::Control::Bar1) + 1;
+            if (host_->state().shift) // SHIFT + BAR n: bar n + 4 directly
+            {
+                if (key + core::kBarKeys <= barCount())
+                    selectBar(key + core::kBarKeys);
+            }
+            else
+                selectBar(core::pagedBar(key, bar(), barCount()));
             return true;
         }
         if (e.control == sp16::Control::Selector && e.kind == Kind::Turn)

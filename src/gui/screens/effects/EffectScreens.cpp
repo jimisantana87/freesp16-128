@@ -51,6 +51,7 @@
 #include "gui/widgets/Segmented.h"
 #include "gui/widgets/Toggle.h"
 #include "gui/widgets/TrackTile.h"
+#include "gui/core/Popup.h"
 
 #include "core/Limits.h"
 
@@ -58,6 +59,9 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <memory>
+#include <string>
+#include <vector>
 
 namespace gui::screens
 {
@@ -730,9 +734,35 @@ private:
         }
         case Control::Selector:
         case Control::None:
-            host_->open(o.key); // the option's list over its parameter (current ✓)
+            // The option's list over its parameter (current ✓): a registered popup by its key, else the enum's own
+            // labels (the Ducker's SOURCE TRACK 1–16 has no popup of its own, so a tap opened nothing).
+            if (! host_->open(o.key))
+                showOptionList(o.key, spec);
             break;
         }
+    }
+    void showOptionList(std::string_view key, const ColumnSpec& spec)
+    {
+        if (spec.kind != ColumnSpec::Kind::Enum)
+            return;
+        auto labels = std::make_shared<std::vector<std::string>>(); // the strings outlive this call: the popup's
+        char buf[48];
+        const int count = static_cast<int>(std::lround(spec.maxValue - spec.minValue)) + 1;
+        for (int k = 0; k < count; ++k)
+        {
+            const int n = std::clamp(spec.formatValue(spec.minValue + static_cast<float>(k), buf, sizeof buf), 0,
+                                     static_cast<int>(sizeof buf) - 1);
+            labels->emplace_back(buf, static_cast<std::size_t>(n));
+        }
+        ListRequest req;
+        req.title = spec.label;
+        for (int k = 0; k < count; ++k)
+            req.items.push_back({(*labels)[static_cast<std::size_t>(k)], {}, {}, k});
+        req.current = static_cast<int>(std::lround(value(key) - spec.minValue));
+        const std::string owned(key);
+        req.onChoose = [this, owned, min = spec.minValue, labels](int, const ListItem& it)
+        { setValue(owned, min + static_cast<float>(it.value)); };
+        host_->showList(std::move(req));
     }
     void activateTarget(Target t)
     {
