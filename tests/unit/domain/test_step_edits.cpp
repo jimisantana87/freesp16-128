@@ -129,7 +129,7 @@ TEST_CASE("domain: MOTION clears a step's lock, a lane, or every lane of the tra
     CHECK(bus.project().scenes[1].patterns[2] == before);
 }
 
-TEST_CASE("TRACK LENGTH: 1–64 per track, the pattern's length follows the pattern, undoable, non-destructive")
+TEST_CASE("TRACK LENGTH: 1–128 per track, the pattern's length follows the pattern, undoable, non-destructive")
 {
     edit::CommandBus bus;
     const domain::TrackPattern at {0, 0, 4};
@@ -142,8 +142,10 @@ TEST_CASE("TRACK LENGTH: 1–64 per track, the pattern's length follows the patt
     CHECK(bus.project().scenes[0].patterns[0].cells[4][10].trig == model::Trig::Full); // kept past the length
     CHECK(domain::setTrackLength(bus, at, 16)); // the pattern's 16: follows the pattern
     CHECK(bus.project().scenes[0].patterns[0].trackLength[4] == 0);
-    CHECK(domain::setTrackLength(bus, at, 70));
-    CHECK(bus.project().scenes[0].patterns[0].trackSteps(4) == 64);
+    CHECK(domain::setTrackLength(bus, at, 70)); // past the stock's 64: 128-step patterns
+    CHECK(bus.project().scenes[0].patterns[0].trackSteps(4) == 70);
+    CHECK(domain::setTrackLength(bus, at, 200));
+    CHECK(bus.project().scenes[0].patterns[0].trackSteps(4) == 128);
     CHECK(bus.undo()); // a run of TRACK LENGTH edits (the rotary's detents) is one undo step
     CHECK(bus.project().scenes[0].patterns[0].trackLength[4] == 0);
     CHECK(bus.project().scenes[0].patterns[0].trackSteps(4) == 16);
