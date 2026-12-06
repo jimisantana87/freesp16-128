@@ -1,5 +1,13 @@
 # freesp16
 
+> **freesp16-128** — this copy of [freesp16](https://github.com/freesp16/freesp16) 0.5.0 adds 128-step (8-bar)
+> patterns. SHIFT + PATTERN sets the length: BAR key n = n bars, the lit key again = n + 4 bars. While editing, the
+> lit BAR key again flips between bars 1–4 and 5–8 (a slowly blinking key = bars 5–8), and SHIFT + BAR 1–4 jumps
+> straight to bars 5–8. In SCENE MANAGER › SEQ., a tap on a track's row picks that track and bar for the step keys. Exporting to the stock format
+> keeps steps 1–64 and reports what was left out. See [CHANGELOG.md](CHANGELOG.md). Every push builds the SP-16
+> binary (Actions › unit-build › artifact `freesp16-unit-armel`).
+
+
 A free, open-source sampler and groovebox app for the Pioneer DJ TORAIZ SP-16 and DJS-1000. It runs on the instrument
 from a USB stick, without flashing or changing anything on the instrument, and on the Linux desktop.
 

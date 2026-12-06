@@ -31,7 +31,8 @@ TEST_CASE("domain: shift ranges follow SHIFT AREA and the pattern length (SEQ-03
     CHECK(domain::shiftRange(40, 1).first == 16);
     CHECK(domain::shiftRange(40, 2).count == 8);
     CHECK(domain::shiftRange(16, 2).count == 0);
-    CHECK(domain::barSteps(1, 0x3) == (std::uint64_t {0x3} << 16));
+    CHECK(domain::barSteps(1, 0x3) == (core::StepMask::of(16) | core::StepMask::of(17)));
+    CHECK(domain::barSteps(7, 0x1) == core::StepMask::of(112)); // bar 8 (128 steps)
 }
 
 TEST_CASE("domain: SHIFT rotates the track's cells and locks, detents coalesce, undo is exact", "[domain]")
@@ -108,11 +109,11 @@ TEST_CASE("domain: MOTION clears a step's lock, a lane, or every lane of the tra
     pat(bus).setLock({9, 6, model::LockSlot::Volume, 3.0, {}}); // another track
     const auto before = pat(bus);
 
-    std::uint64_t steps = 0;
+    core::StepMask steps;
     const auto lanes = domain::lockedSlots(pat(bus), 5, &steps);
     CHECK(lanes == ((std::uint64_t {1} << static_cast<int>(model::LockSlot::Volume))
                     | (std::uint64_t {1} << static_cast<int>(model::LockSlot::Offset))));
-    CHECK(steps == ((std::uint64_t {1} << 3) | (std::uint64_t {1} << 9)));
+    CHECK(steps == (core::StepMask::of(3) | core::StepMask::of(9)));
 
     const int volume = static_cast<int>(model::LockSlot::Volume);
     CHECK(domain::clearLocks(bus, kAt, volume, 3) == 1);

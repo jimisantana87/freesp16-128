@@ -50,6 +50,7 @@
 #include "gui/widgets/Segmented.h"
 #include "gui/widgets/Toggle.h"
 #include "gui/widgets/TrackTile.h"
+#include "gui/core/Popup.h"
 
 #include "core/Limits.h"
 
@@ -57,6 +58,9 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <memory>
+#include <string>
+#include <vector>
 
 namespace gui::screens
 {

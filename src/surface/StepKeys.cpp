@@ -1,5 +1,6 @@
 #include "surface/StepKeys.h"
 
+#include "core/BarPages.h"
 #include "surface/LampRules.h"
 #include "surface/ShellPort.h"
 
@@ -124,16 +125,29 @@ bool StepKeys::stepKey(int key, bool pressed)
     return false;
 }
 
-bool StepKeys::barKey(int bar)
+bool StepKeys::barKey(int bar, bool shift)
 {
-    if (bar < 1 || bar > kBars)
+    if (bar < 1 || bar > core::kBarKeys)
         return false;
-    if (mode_ == KeyMode::Length && heldPad_ >= 0)
-        perf_.setTrackLength(perf_.currentScene(), perf_.currentPattern(), heldPad_, bar * kKeys);
-    else if (mode_ == KeyMode::Length)
-        perf_.setPatternLength(perf_.currentScene(), perf_.currentPattern(), bar * kKeys);
+    // Four keys, up to eight bars (core/BarPages.h): the lit key again turns the page; SHIFT + BAR n = bar n + 4.
+    if (mode_ == KeyMode::Length)
+    {
+        const int now = heldPad_ >= 0 ? trackBars(heldPad_) : bars();
+        const int n = shift ? bar + core::kBarKeys : core::pagedBar(bar, now, kBars);
+        if (heldPad_ >= 0) // TRACK LENGTH: that track's bars
+            perf_.setTrackLength(perf_.currentScene(), perf_.currentPattern(), heldPad_, n * kKeys);
+        else
+            perf_.setPatternLength(perf_.currentScene(), perf_.currentPattern(), n * kKeys);
+        return true;
+    }
+    if (shift)
+    {
+        if (mode_ == KeyMode::Off && bar + core::kBarKeys <= bars())
+            shell_.showBar(bar + core::kBarKeys - 1);
+        return true;
+    }
     else if (mode_ == KeyMode::Off)
-        shell_.showBar(std::min(bar, bars()) - 1);
+        shell_.showBar(core::pagedBar(bar, shownBar(), bars()) - 1);
     return true;
 }
 
@@ -197,8 +211,9 @@ void StepKeys::lamps(LampFrame& f, int playStep, double beatPhase, bool playing,
     std::array<std::uint8_t, kKeys> trig {};
     for (int k = 0; k < kKeys && first + k < length; ++k)
         trig[static_cast<std::size_t>(k)] = static_cast<std::uint8_t>(perf_.stepTrig(curScene, curPattern, track, first + k));
-    const auto locked = static_cast<std::uint16_t>(perf_.lockedSteps(curScene, curPattern, track) >> first &
-                                                   ((std::uint64_t {1} << std::min(kKeys, length - first)) - 1));
+    const auto locked = static_cast<std::uint16_t>(
+        perf_.lockedSteps(curScene, curPattern, track).bits16(first) &
+        ((1u << std::clamp(length - first, 0, kKeys)) - 1));
     const int play = playingBar == bar ? playStep % kKeys + 1 : 0;
     sequenceStepLamps(trig, locked, ledColour(perf_.track(curScene, track).colour), play, f);
 }

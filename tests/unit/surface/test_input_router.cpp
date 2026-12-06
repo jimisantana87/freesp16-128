@@ -710,3 +710,41 @@ TEST_CASE("mute latch: MUTE released first ends the gesture with TRACK; playing,
     r.release(sp16::Control::PadModeMute);
     CHECK(r.perf.armedToMute() == (1u << 8));
 }
+
+TEST_CASE("128 steps: the BAR keys page through eight bars; SHIFT + BAR jumps to bars 5–8")
+{
+    Rig r;
+    r.shell.selected = 3;
+    // Length: BAR 4, the lit key again = 8 bars; SHIFT + BAR 2 = 6 bars.
+    r.press(sp16::Control::Shift);
+    r.tap(sp16::Control::Pattern);
+    r.release(sp16::Control::Shift);
+    r.tap(sp16::Control::Bar4);
+    CHECK(r.perf.patternLength(0, 0) == 64);
+    r.tap(sp16::Control::Bar4);
+    CHECK(r.perf.patternLength(0, 0) == 128);
+    r.press(sp16::Control::Shift);
+    r.tap(sp16::Control::Bar2);
+    r.release(sp16::Control::Shift);
+    CHECK(r.perf.patternLength(0, 0) == 96);
+    r.tap(sp16::Control::Pattern);
+    r.perf.setPatternLength(0, 0, 128);
+    // Shown bar: bar 1 is shown, so BAR 1 (the lit key) turns the page to bar 5, again bar 1; BAR 2 on page 1 = bar 2.
+    r.tap(sp16::Control::Bar1);
+    CHECK(r.shell.bar == 4);
+    r.tap(sp16::Control::Bar1);
+    CHECK(r.shell.bar == 0);
+    r.tap(sp16::Control::Bar2);
+    CHECK(r.shell.bar == 1);
+    r.tap(sp16::Control::Bar1);
+    r.tap(sp16::Control::Bar1);
+    CHECK(r.shell.bar == 4);
+    r.tap(sp16::Control::Step2); // bar 5, step 2: pattern step 66 (0-based 65)
+    CHECK(r.perf.stepTrig(0, 0, 3, 65) == 1);
+    r.press(sp16::Control::Shift);
+    r.tap(sp16::Control::Bar3);
+    r.release(sp16::Control::Shift);
+    CHECK(r.shell.bar == 6);
+    r.tap(sp16::Control::Step16); // bar 7, step 16: pattern step 112
+    CHECK(r.perf.stepTrig(0, 0, 3, 111) == 1);
+}

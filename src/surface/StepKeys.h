@@ -8,14 +8,15 @@
 //                    release then restores the mode the press found.
 //   SCENE            toggles SCENE mode: the keys show the 16 scenes; a scene key shows that scene's patterns, a
 //                    pattern key commits scene + pattern; leaving without one sends nothing (SCN-027).
-//   SHIFT + PATTERN  pattern-length mode (A p.89): BAR key n = n bars; step key k = (bars − 1) × 16 + k in the last
-//                    bar of the current length, 4–64 (SCN-011; manual A p.83); PATTERN leaves. With a pad held
-//                    (TRACK LENGTH) the keys set that track's length instead, 1–64, and show it: the BAR keys
-//                    its bars, the step keys of its last bar lit up to its last step in the track's colour.
+//   SHIFT + PATTERN  pattern-length mode (A p.89): BAR key n = n bars, the lit key again (or SHIFT + BAR n) n + 4
+//                    bars (core/BarPages.h); step key k = (bars − 1) × 16 + k in the last bar of the current length,
+//                    4–128 (SCN-011; manual A p.83, 64 on the stock); PATTERN leaves. With a pad held (TRACK LENGTH)
+//                    the keys set that track's length instead, 1–128, and show it: the BAR keys its bars, the step
+//                    keys of its last bar lit up to its last step in the track's colour.
 //   step entry       no mode on and the screen does not take the step keys: a short press of step key n toggles a
 //                    trigger of the selected track on step (bar × 16 + n) of the current pattern (SEQ-040). Holding the
 //                    key and turning a knob writes a lock instead (the shell's UID-166); its release then does not
-//                    toggle. The BAR keys choose the bar the step keys show (the shell's: ShellPort::shownBar).
+//                    toggle. The BAR keys choose the bar the step keys show (the shell's: ShellPort::shownBar): four keys, two pages.
 //   precedence       a SCENE / PATTERN / length mode owns the step and BAR keys even on a screen that takes them
 //                    (SEQUENCE): the keys change patterns everywhere, as their lamps show.
 //
@@ -50,14 +51,14 @@ public:
     // A step key (1–16) press / release; true = the surface took it (a mode is on: nothing else may act on it).
     bool stepKey(int key, bool pressed);
     // A BAR key (1–4) press; true = taken.
-    bool barKey(int bar);
+    bool barKey(int bar, bool shift = false); // SHIFT: bar + 4 (bars 5–8)
     void knobTurned() noexcept { lockWritten_ = heldStep_ > 0; }
 
     KeyMode mode() const noexcept { return mode_; }
     bool ownsStepKeys() const noexcept { return mode_ != KeyMode::Off; }
     bool patternHeld() const noexcept { return patternDown_; }
     int heldStep() const noexcept { return heldStep_; }
-    int shownBar() const; // 1–4, inside the pattern length
+    int shownBar() const; // 1–8, inside the pattern length
     int shownScene() const noexcept;
 
     // The step, SCENE / PATTERN and BAR key lamps (playStep: 0-based step of the current pattern, −1 = not playing).

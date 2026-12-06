@@ -9,6 +9,7 @@
 #pragma once
 
 #include "core/Limits.h"
+#include "core/StepMask.h"
 #include "engine/notes/NoteEvent.h"
 #include "model/Enums.h"
 
@@ -42,9 +43,9 @@ static_assert(sizeof(StepCell) == 8, "a step cell is 8 bytes");
 
 struct PatternData
 {
-    std::uint8_t length = 16;          // lint-ok: model default; 1–64 steps (the UI enforces 4–64, A p.83)
+    std::uint8_t length = 16;          // lint-ok: model default; 1–128 steps (the UI enforces 4–128, A p.83)
     std::uint16_t trackMutes = 0, trackSolos = 0; // per-pattern (SCN-011/012), bit t = track t
-    std::array<std::uint64_t, core::kTracks> triggerMask {}; // bit s = step s holds a trigger ("has content")
+    std::array<core::StepMask, core::kTracks> triggerMask {}; // bit s = step s holds a trigger ("has content")
     // TRACK LENGTH: a track's own steps, 0 = the pattern's. Such a track runs free across the pattern's
     // passes: at run step g (pass × length + step, from the run's start) it plays its step g mod its length.
     std::array<std::uint8_t, core::kTracks> trackLength {};
@@ -57,7 +58,7 @@ struct PatternData
     }
 };
 
-// Message thread (allocates). Lengths outside 1–64 are clamped; Off cells are empty; locks of an empty step are kept
+// Message thread (allocates). Lengths outside 1–128 are clamped; Off cells are empty; locks of an empty step are kept
 // (a PARAM step needs a trigger to carry them, so they do nothing until one is set).
 const PatternData* buildPattern(const model::Pattern&);
 // Frees an object buildPattern made (message thread; the retire queue calls it after the grace period).

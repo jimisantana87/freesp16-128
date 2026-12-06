@@ -30,8 +30,9 @@ static_assert(static_cast<int>(PadMode::Scale) == static_cast<int>(engine::notes
               static_cast<int>(PadMode::Slice) == static_cast<int>(engine::notes::PadMode::Slice));
 
 constexpr std::string_view kRecordLabel = "RECORD"; // edit::CommandGroup's recording-pass label
-// The panel's range: 4 steps to 4 bars (manual A p.83, the correction of p.10: "a minimum of 4 steps", not 8; SCN-011).
-// Files hold 1–64.
+// The panel's range: 4 steps to 8 bars (the stock: 4 bars; manual A p.83, the correction of p.10: "a minimum of 4
+// steps", not 8; SCN-011).
+// Stock files hold 1–64; ours up to 128.
 constexpr int kMinLength = 4, kMaxLength = core::kStepsPerPattern;
 
 int wrap(int v, int n) noexcept { return ((v % n) + n) % n; }
@@ -588,12 +589,12 @@ int Performer::stepTrig(int scene, int pattern, int track, int step) const noexc
                                 .trig);
 }
 
-std::uint64_t Performer::lockedSteps(int scene, int pattern, int track) const noexcept
+core::StepMask Performer::lockedSteps(int scene, int pattern, int track) const noexcept
 {
-    std::uint64_t mask = 0;
+    core::StepMask mask;
     for (const auto& l : patternAt(bus_.project(), scene, pattern).locks)
         if (l.track == wrap(track, core::kTracks) && l.step < core::kStepsPerPattern)
-            mask |= std::uint64_t {1} << l.step;
+            mask.set(l.step);
     return mask;
 }
 

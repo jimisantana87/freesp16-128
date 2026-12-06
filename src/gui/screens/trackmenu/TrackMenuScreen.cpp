@@ -948,10 +948,8 @@ private:
         const auto* mv = host_->viewAs<MotionView>("motion");
         const int length = mv != nullptr ? std::clamp(mv->length, 1, core::kStepsPerPattern) : MotionView {}.length;
         const int params = mv != nullptr ? std::popcount(mv->lanes) : 0;
-        const std::uint64_t stepMask = mv == nullptr ? 0
-                                       : length >= core::kStepsPerPattern ? mv->stepsMask
-                                                      : mv->stepsMask & ((std::uint64_t {1} << length) - 1);
-        const int steps = std::popcount(stepMask);
+        const core::StepMask stepMask = mv == nullptr ? core::StepMask {} : mv->stepsMask & core::StepMask::first(length);
+        const int steps = stepMask.count();
         if (params == 0)
             motionText_.set("NO MOTION");
         else
@@ -963,7 +961,7 @@ private:
         dl.fill({x0, cy - 1, w, 2}, p.border);
         for (int s = 0; s < length; ++s)
         {
-            if ((stepMask >> s & 1u) == 0)
+            if (! stepMask.test(s))
                 continue;
             const float sx = x0 + w * static_cast<float>(s) / static_cast<float>(length);
             dl.fill({sx, cy - 10, std::max(2.0f, w / static_cast<float>(length) - 2), 20}, colour, 2);

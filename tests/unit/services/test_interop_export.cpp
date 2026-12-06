@@ -311,8 +311,8 @@ TEST_CASE("export: every envelope time and envelope lock comes back exactly (but
         t.ampEnv.attack = std::min(k, 127) / 127.0;
         t.ampEnv.hold = k == 127 ? 0.5 : k / 128.0;
         t.ampEnv.release = k == 127 ? 0.25 : k / 128.0;
-        auto& pat = p->scenes[0].patterns[static_cast<std::size_t>(k / core::kStepsPerPattern)];
-        const auto step = static_cast<std::uint8_t>(k % core::kStepsPerPattern);
+        auto& pat = p->scenes[0].patterns[static_cast<std::size_t>(k / core::kStockStepsPerPattern)];
+        const auto step = static_cast<std::uint8_t>(k % core::kStockStepsPerPattern);
         pat.cells[0][step].trig = model::Trig::Full;
         pat.setLock({step, 0, LockSlot::Attack, static_cast<double>(std::min(k, 127)), model::LockChange::Revert});
         if (k != 127)
@@ -362,4 +362,31 @@ TEST_CASE("export: a deleted step whose record named another position is written
     CHECK(rec.trigger == StepRecord::emptyRecord().trigger);
     CHECK(rec.value2 == StepRecord::emptyRecord().value2);
     CHECK(importOf(e.tree)->scenes[0].patterns[0].cells[3][7].trig == model::Trig::Off);
+}
+
+TEST_CASE("export: a 128-step pattern exports its first 64 steps, and the rest is reported", "[services][interop]")
+{
+    auto p = model::newProject();
+    auto& pat = p->scenes[0].patterns[2];
+    pat.length = 128;
+    pat.cells[4][10] = {model::Trig::Full, 127, 0, 0};
+    pat.cells[4][70] = {model::Trig::Full, 127, 0, 0};  // step 71: past the stock's 64
+    pat.cells[5][127] = {model::Trig::Half, 127, 0, 0}; // step 128
+    pat.setLock({90, 4, LockSlot::Volume, 10.0, model::LockChange::Revert});
+
+    const auto e = exportOf(*p, nullptr);
+    const auto text = e.report.toText();
+    INFO(text);
+    CHECK(text.find("the stock's patterns hold 64 steps at most") != std::string::npos);
+    CHECK(text.find("2 triggers, 1 locks after step 64") != std::string::npos);
+    CHECK(e.report.counts.steps == 1);
+
+    // Imported back: 64 steps, step 11 kept, nothing past 64 (the freesp16 project itself is not changed).
+    const auto again = importTree(e.tree).value();
+    const auto& back = again.project->scenes[0].patterns[2];
+    CHECK(back.length == 64);
+    CHECK(back.cells[4][10].trig == model::Trig::Full);
+    CHECK(back.cells[4][70].empty());
+    CHECK(back.cells[5][127].empty());
+    CHECK(pat.length == 128);
 }

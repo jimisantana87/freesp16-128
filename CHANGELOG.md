@@ -3,6 +3,29 @@
 All notable changes to freesp16, newest first. The release notes and the files of each version are on the
 [releases page](https://github.com/freesp16/freesp16/releases). Releases are built from the `v<version>` tags.
 
+## [Unreleased] - 128 steps (freesp16-128, on 0.5.0)
+
+### Added
+- **128-step patterns (8 bars).** Set the length with SHIFT + PATTERN: BAR key n gives n bars, and pressing the lit key
+  again gives n + 4 bars (BAR 1 → 5 bars, BAR 4 → 8 bars). The step keys still show one bar of 16 steps.
+- **Two pages on the BAR keys.** A BAR key shows its bar on the current page; pressing the lit key again turns the
+  page (BAR 1 ↔ bar 5, BAR 2 ↔ bar 6 …). On bars 5–8 the shown key blinks slowly. The position lamps flash the
+  playing bar on the page shown and glow dim when it plays on the other page. Patterns of up to 4 bars work as before.
+- SEQUENCE shows BAR 1–8; SCENE MANAGER › SEQ. draws all eight bars and copies, pastes and deletes up to 8 bars;
+  MOTION and the TRACK MENU's motion card cover all 128 steps.
+
+- **SHIFT + BAR 1–4 jumps straight to bars 5–8** (and sets 5–8 bars in pattern-length mode).
+- **SCENE MANAGER › SEQ.: tap a track's row to edit it.** The tapped track is selected and the tapped bar goes on the
+  step keys (a toast says which), so steps 65–128 of any track are one tap away. Dragging still moves the copy
+  selection.
+
+### Changed
+- **Stock export keeps steps 1–64.** The stock's patterns hold 64 steps at most, so a longer pattern is exported with
+  its first 64 steps and the report lists what was left out (triggers and locks after step 64). The freesp16 project
+  itself keeps all 128 steps. Stock projects import as before.
+- **TRACK LENGTH** (0.5.0's per-track length, a pad held in pattern-length mode) goes up to 128 steps too.
+- The boot menu lists this build as **freesp16-128**; it keeps freesp16's projects and settings.
+
 ## [0.5.0] - 2026-12-05
 
 USB OUT for tracks, five new effects, the DJS-1000's PHONES, LINE IN and DJ section, saves that no longer freeze
