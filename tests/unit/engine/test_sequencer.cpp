@@ -566,6 +566,8 @@ TEST_CASE("seq.trackLength: buildPattern keeps the cells and passes a track's ow
     CHECK(p.trackSteps(0) == 16);
     CHECK(p.trackStep(2, 23) == 3);  // run step 23 of a 5-step track
     CHECK(p.trackStep(0, 23) == 7);  // a track without its own: the pattern's step
+}
+
 TEST_CASE("seq.timing: a 128-step pattern plays steps 65–128 and wraps after step 128", "[seq]")
 {
     Rig r;
