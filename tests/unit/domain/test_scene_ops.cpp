@@ -8,6 +8,7 @@
 #include <catch_amalgamated.hpp>
 
 #include <algorithm>
+#include <string>
 
 using namespace domain::scenes;
 
@@ -151,7 +152,7 @@ TEST_CASE("scenes: step ranges wrap at the pattern length (EDT-005)")
     const auto original = bus.project();
     Clipboard clip;
     REQUIRE(clip.copySteps(bus.project(), 0, 0, 2, 4, 4)); // steps 5–8 of track 3: a trigger and a lock on step 5
-    CHECK_FALSE(clip.copySteps(bus.project(), 0, 0, 2, 126, 4)); // past the matrix (128 steps)
+    CHECK_FALSE(clip.copySteps(bus.project(), 0, 0, 2, 62, 4)); // past the matrix
     REQUIRE(run(bus, clip.pasteSteps(bus.project(), 0, 0, 5, 14))); // onto track 6 from step 15: wraps to 15, 16, 1, 2
     const auto& p = pattern(bus, 0, 0);
     CHECK(p.cells[5][14].trig == model::Trig::Full);
@@ -210,6 +211,33 @@ TEST_CASE("scenes: tracks with and without their sequence, the pool check")
     CHECK_FALSE(foreign.pasteTrack(bus.project(), 0, 4, false));
 }
 
+TEST_CASE("scenes: swap two tracks with their columns in every pattern (TRACK SETTING)")
+{
+    auto p = sample();
+    p->scenes[0].tracks[7].volume = 12;
+    p->scenes[0].patterns[3].cells[7][5].trig = model::Trig::Full;
+    edit::CommandBus bus(std::move(p));
+    const auto original = bus.project();
+    REQUIRE(run(bus, swapTracks(bus.project(), 0, 2, 7)));
+    const auto& s = bus.project().scenes[0];
+    CHECK(s.tracks[7].volume == 77);
+    CHECK(s.tracks[2].volume == 12);
+    CHECK(s.patterns[0].cells[7][4].trig == model::Trig::Full);
+    CHECK(s.patterns[0].cells[2][4].empty());
+    CHECK(s.patterns[0].trackMutes[7]);
+    CHECK_FALSE(s.patterns[0].trackMutes[2]);
+    CHECK(s.patterns[0].lock(4, 7, model::LockSlot::Volume) != nullptr);
+    CHECK(s.patterns[0].lock(4, 2, model::LockSlot::Volume) == nullptr);
+    CHECK(s.patterns[3].cells[2][5].trig == model::Trig::Full);
+    CHECK(s.patterns[3].cells[7][5].empty());
+    CHECK(bus.project().scenes[1] == original.scenes[1]); // other scenes untouched
+    REQUIRE(bus.undo()); // one undo step
+    CHECK(bus.project() == original);
+
+    CHECK_FALSE(swapTracks(bus.project(), 0, 4, 4));   // the same track
+    CHECK_FALSE(swapTracks(bus.project(), 0, 2, 16));  // out of range
+}
+
 TEST_CASE("scenes: name and selection")
 {
     edit::CommandBus bus(sample());
@@ -238,4 +266,40 @@ TEST_CASE("scenes: name and selection")
     edit::CommandBus bpmBus(std::move(withBpm));
     REQUIRE(run(bpmBus, setCurrent(bpmBus.project(), 5, 1)));
     CHECK(bpmBus.project().settings.tempo == 93.5);
+}
+
+TEST_CASE("scenes: TRACK NAME — trimmed, at most 16 characters, empty again, one undo step each")
+{
+    edit::CommandBus bus(sample());
+    CHECK(normalizeTrackName("  KICK  ") == "KICK");
+    CHECK(normalizeTrackName("ABCDEFGHIJKLMNOPQRS") == "ABCDEFGHIJKLMNOP");
+    const std::string turtle = "\xC5\xBC\xC3\xB3\xC5\x82w "; // "żółw ": 5 code points, 8 bytes
+    CHECK(normalizeTrackName(turtle + turtle + turtle + turtle) ==
+          "\xC5\xBC\xC3\xB3\xC5\x82w \xC5\xBC\xC3\xB3\xC5\x82w \xC5\xBC\xC3\xB3\xC5\x82w \xC5\xBC"); // 16 code points
+    CHECK(normalizeTrackName("ABCDEFGHIJKLMNO PQ") == "ABCDEFGHIJKLMNO"); // the cut ends on a space: dropped
+    REQUIRE(run(bus, renameTrack(bus.project(), 2, 5, " CLAP ")));
+    CHECK(bus.project().scenes[2].tracks[5].name == "CLAP");
+    CHECK_FALSE(renameTrack(bus.project(), 2, 5, "CLAP")); // unchanged: nothing
+    CHECK_FALSE(renameTrack(bus.project(), 2, 16, "X"));   // no such track
+    REQUIRE(run(bus, renameTrack(bus.project(), 2, 5, "")));
+    CHECK(bus.project().scenes[2].tracks[5].name.empty()); // the sample's name again
+    REQUIRE(bus.undo());
+    CHECK(bus.project().scenes[2].tracks[5].name == "CLAP");
+    REQUIRE(bus.undo());
+    CHECK(bus.project().scenes[2].tracks[5].name.empty());
+}
+
+TEST_CASE("scenes: XFADER groups per pattern")
+{
+    edit::CommandBus bus(sample());
+    const auto& pat = [&]() -> const model::Pattern& { return bus.project().scenes[2].patterns[5]; };
+    for (int t = 0; t < core::kTracks; ++t) // a pattern never set: 1–8 in A, 9–16 in B
+        CHECK(pat().xfadeB[static_cast<std::size_t>(t)] == (t >= 8));
+    REQUIRE(run(bus, setXfadeGroup(bus.project(), 2, 5, 0, true)));
+    CHECK(pat().xfadeB[0]);
+    CHECK_FALSE(bus.project().scenes[2].patterns[4].xfadeB[0]); // the other patterns keep theirs
+    CHECK_FALSE(setXfadeGroup(bus.project(), 2, 5, 0, true));    // no change, no command
+    CHECK_FALSE(setXfadeGroup(bus.project(), 2, 5, 16, false));  // out of range
+    REQUIRE(bus.undo());                                         // one step
+    CHECK_FALSE(pat().xfadeB[0]);
 }

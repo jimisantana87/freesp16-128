@@ -49,17 +49,24 @@ void InputRouter::lamps(LampFrame& f, const LampFeed& feed, double nowMs) const
     m.afsActive = feed.afsActive;
     m.over = feed.afsOver;
     modeLamps(m, f);
+    if (pads_.latching()) // mute latch: MUTE and TRACK blink fast while the gesture is open
+        f[sp16::Control::PadModeMute] = f[sp16::Control::PadModeTrack] =
+            LampState {LampMode::BlinkFast, lampcolour::white, pads_.latchSinceMs()};
     stripLamps(perf_.stripLeds(), f);
 
     const int scene = perf_.currentScene();
     const int selected = shell_.selectedTrack();
     const bool anySolo = perf_.anySolo(scene);
     const bool onSelected = pads_.padsShowSelected();
-    const auto mode = lampMode(pads_.mode(), pads_.muteHeld());
+    const auto mode = pads_.latching() ? LampPadMode::Mute : lampMode(pads_.mode(), pads_.muteHeld());
+    const auto armed = static_cast<std::uint16_t>(perf_.armedToMute() | perf_.armedToUnmute());
     const auto padMode = onSelected ? pads_.mode() : domain::PadMode::Play;
     const int pattern = perf_.currentPattern();
     const auto stepPad = [&](int track) {
-        return feed.playing && feed.playStep >= 0 ? perf_.stepPad(scene, pattern, track, feed.playStep, padMode) : -1;
+        if (! feed.playing || feed.playStep < 0)
+            return -1;
+        const int step = feed.runStep >= 0 ? perf_.trackStepAt(scene, pattern, track, feed.runStep) : feed.playStep;
+        return perf_.stepPad(scene, pattern, track, step, padMode);
     };
     const int selectedStepPad = onSelected ? stepPad(selected) : -1;
     for (int pad = 0; pad < core::kPads; ++pad)
@@ -80,7 +87,12 @@ void InputRouter::lamps(LampFrame& f, const LampFeed& feed, double nowMs) const
         if (mode == LampPadMode::Scale)
             p.root = perf_.scaleRoot(scene, selected, pad);
         f[sp16::pad(pad + 1)] = padLamp(mode, p);
+        const auto bit = 1u << track;
+        if (pads_.latching() && (pads_.latchPicked() & bit) != 0) // mute latch: picked in the open gesture
+            f[sp16::pad(pad + 1)] = {LampMode::BlinkFast, p.rgb, pads_.latchSinceMs()};
+        else if (! pads_.latching() && ! onSelected && (armed & bit) != 0) // armed, waiting for the pass end
+            f[sp16::pad(pad + 1)] = {LampMode::BlinkSlow, p.rgb, pads_.armSinceMs()};
     }
-    steps_.lamps(f, feed.playStep, feed.beatPhase, feed.playing);
+    steps_.lamps(f, feed.playStep, feed.beatPhase, feed.playing, feed.runStep);
 }
 } // namespace surface

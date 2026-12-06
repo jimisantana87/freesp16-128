@@ -116,7 +116,7 @@ public:
     {
         return gate_[static_cast<std::size_t>(scene & kSceneMask)][static_cast<std::size_t>(track & kTrackMask)];
     }
-    core::StepMask recordedThisPass(int track) const noexcept
+    std::uint64_t recordedThisPass(int track) const noexcept
     {
         const auto t = static_cast<std::size_t>(track & kTrackMask);
         return suppress_[t] | suppressNext_[t];
@@ -126,6 +126,9 @@ public:
     int pendingOffs() const noexcept { return numOffs_; }
     std::uint64_t offsForced() const noexcept { return offsForced_; } // Offs sent early because the heap was full
     std::int64_t clock() const noexcept { return clock_; }           // absolute frame of the next block
+
+    // The current run's pass (0 from a start or a pattern change): the UI's TRACK LENGTH playheads.
+    long long currentPass() const noexcept { return cur_.pass; }
 
 private:
     static constexpr int kSceneMask = kScenes - 1, kPatternMask = core::kPatterns - 1, kTrackMask = kTracks - 1;
@@ -174,7 +177,7 @@ private:
     std::uint16_t erase_ = 0;
     // "Recorded this pass": bit s = step s of the track must not sound again — for grid pass supBase_ (suppress_) and
     // the one after it (suppressNext_: a hit quantised onto the next pass's step 1).
-    std::array<core::StepMask, kTracks> suppress_ {}, suppressNext_ {};
+    std::array<std::uint64_t, kTracks> suppress_ {}, suppressNext_ {};
     long long supBase_ = 0;
 
     // The block being processed (collect → onLiveHit, same block).

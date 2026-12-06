@@ -1,7 +1,6 @@
 // Lamp rules (ported from v1 io/controllers/LampRules.cpp). See LampRules.h.
 #include "surface/LampRules.h"
 
-#include "core/BarPages.h"
 #include "core/Limits.h"
 #include "deck/boards/sp16/Controls.h"
 #include "deck/hal/Input.h"
@@ -231,28 +230,28 @@ void lengthModeLamps(int bars, LampFrame& f) noexcept
 {
     for (int i = 1; i <= core::kPads; ++i)
         f[sp16::step(i)] = on(lampcolour::white);
-    // Bars 1–4 light their keys; bars 5–8 (core/BarPages.h) make the keys of the second page blink slowly.
-    for (int i = 0; i < core::kBarKeys; ++i)
-        f[kBarKeys[i]] = i + core::kBarKeys < bars ? LampState {LampMode::BlinkSlow, lampcolour::blue, 0}
-                                                    : lit(i < bars, lampcolour::blue);
+    for (int i = 0; i < 4; ++i)
+        f[kBarKeys[i]] = lit(i < bars, lampcolour::blue);
+}
+
+void trackLengthLamps(int steps, std::uint32_t rgb, LampFrame& f) noexcept
+{
+    const int n = std::clamp(steps, 1, core::kStepsPerPattern);
+    const int bars = (n + core::kPads - 1) / core::kPads, last = n - (bars - 1) * core::kPads;
+    for (int i = 1; i <= core::kPads; ++i)
+        f[sp16::step(i)] = i <= last ? on(rgb) : dim(lampcolour::white);
+    for (int i = 0; i < 4; ++i)
+        f[kBarKeys[i]] = lit(i < bars, lampcolour::blue);
 }
 
 void barLamps(int lengthBars, int shownBar, int playingBar, bool playing, double beatPhase, LampFrame& f) noexcept
 {
-    // The keys show the page of the shown bar (bars 1–4 or 5–8, core/BarPages.h); on the second page the shown bar's key
-    // blinks slowly. The position lamps flash the playing bar on the page shown, and glow dim when it plays on the other.
-    const int page = core::secondPage(shownBar) ? core::kBarKeys : 0;
-    const bool second = page != 0;
-    for (int i = 0; i < core::kBarKeys; ++i)
+    for (int i = 0; i < 4; ++i)
     {
-        const int bar = page + i + 1;
-        const LampState shownKey = second ? LampState {LampMode::BlinkSlow, lampcolour::white, 0} : on(lampcolour::white);
-        const LampState key = bar == shownBar ? shownKey : dim(lampcolour::white);
+        const int bar = i + 1;
+        const LampState key = bar == shownBar ? on(lampcolour::white) : dim(lampcolour::white);
         f[kBarKeys[i]] = bar > lengthBars ? LampState {} : key;
-        const bool here = playing && playingBar > 0 && core::barKeyOf(playingBar) == i + 1;
-        f[kBarPosition[i]] = ! here                                     ? LampState {}
-                             : core::secondPage(playingBar) == second ? lit(beatPhase < 0.5, lampcolour::green)
-                                                                      : dim(lampcolour::green);
+        f[kBarPosition[i]] = lit(playing && bar == playingBar && beatPhase < 0.5, lampcolour::green);
     }
 }
 } // namespace surface

@@ -1,11 +1,14 @@
 # app: start-up wiring, the UI loop and the executable.
 app_module(app SOURCES Settings.cpp Bootstrap.cpp Document.cpp DevConsole.cpp EngineHost.cpp GuiHost.cpp
+                      units/Unit.cpp units/sp16/Sp16Unit.cpp
+                      units/djs1000/Djs1000Unit.cpp units/djs1000/DjsSection.cpp units/djs1000/DeckTempo.cpp
                       ModelParamSource.cpp SampleHost.cpp SettingsValues.cpp SurfaceHost.cpp UiRouter.cpp UiSync.cpp
-                      MidiHost.cpp AudioBeatSync.cpp ExtAudioHost.cpp UtilitySync.cpp PluginHost.cpp PluginPresets.cpp FxPresetSource.cpp
+                      MidiHost.cpp AudioBeatSync.cpp AudioHost.cpp UtilitySync.cpp PluginHost.cpp PluginPresets.cpp FxPresetSource.cpp
                       ControllerHost.cpp ControllerProfiles.cpp
                       PowerHost.cpp TouchCalibrate.cpp SampleVolumes.cpp
                       views/FrameArea.cpp views/SystemArea.cpp views/TrackArea.cpp views/system/Controllers.cpp
                       views/frame/ProjectViews.cpp views/frame/RenderViews.cpp
+                      views/frame/XfaderViews.cpp views/frame/XyFxViews.cpp
                       views/track/Shared.cpp views/track/Sequence.cpp views/track/Effects.cpp views/track/FxKeys.cpp
                       views/track/Browse.cpp views/track/Motion.cpp views/track/Slices.cpp views/track/Lfo.cpp
                       views/track/TrackMisc.cpp views/track/Sampling.cpp views/track/Plugins.cpp
@@ -19,7 +22,7 @@ target_link_libraries(freesp16 PRIVATE app::app app::plugin)
 
 # The app-info ELF note (.note.appinfo): the name, version and 128 x 128 icon (resources/icons/app-icon.png) the boot
 # menu shows without running the program (the boot menu's docs/apps.md). deck_app_info(): deck's cmake/DeckApp.cmake.
-deck_app_info(freesp16 NAME freesp16-128 VERSION ${PROJECT_VERSION} ID org.freesp16.app
+deck_app_info(freesp16 NAME freesp16 VERSION ${PROJECT_VERSION} ID org.freesp16.app
               ICON ${PROJECT_SOURCE_DIR}/resources/icons/app-icon.png)
 app_target_defaults(freesp16)
 deck_deliverable(freesp16)

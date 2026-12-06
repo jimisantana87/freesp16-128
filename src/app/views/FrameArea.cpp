@@ -3,6 +3,7 @@
 // pattern / steps / track edits, scene.queue to the engine's switcher with the selection following the switch),
 // BPM/QUANTIZE; PROJECT (app/views/frame/ProjectViews.cpp) and RENDER AUDIO (app/views/frame/RenderViews.cpp). The
 // edits are domain:: operations through the CommandBus; this file only translates UiCommand ↔ domain and fills views.
+#include "app/AudioHost.h"
 #include "app/EngineHost.h"
 #include "app/MidiHost.h"
 #include "app/SettingsValues.h"
@@ -16,6 +17,7 @@
 #include "edit/CommandBus.h"
 #include "edit/Commands.h"
 #include "engine/scene/SceneImage.h"
+#include "gui/core/TouchStripView.h"
 #include "gui/core/UiState.h"
 #include "gui/screens/arranger/ArrangerView.h"
 #include "gui/screens/bpmquantize/BpmQuantizeView.h"
@@ -148,9 +150,9 @@ public:
             }
             board->setHighpassCv(static_cast<std::uint16_t>(std::lround(get("afs.hpCutoff", 0))));
         }
-        else if (c_.settings != nullptr)
-            c_.engine->setLoopPairs(static_cast<int>(std::lround(c_.settings->get("audio.out.afsSend", 0))),
-                                    static_cast<int>(std::lround(c_.settings->get("audio.in.afsReturn", 0))));
+        else if (c_.settings != nullptr && c_.audio != nullptr) // the desktop's AFS SEND / AFS RETURN pairs
+            c_.audio->setLoopPairs(static_cast<int>(std::lround(c_.settings->get("audio.out.afsSend", 0))),
+                                   static_cast<int>(std::lround(c_.settings->get("audio.in.afsReturn", 0))));
     }
 
 private:
@@ -319,13 +321,13 @@ struct FrameState
                     dst.hasContent = false;
                     for (int t = 0; t < core::kTracks; ++t)
                     {
-                        core::StepMask bits {};
+                        std::uint64_t bits = 0;
                         const auto& cells = src.cells[at(t)];
                         for (int st = 0; st < core::kStepsPerPattern; ++st)
                             if (cells[at(st)].trig == model::Trig::Full || cells[at(st)].trig == model::Trig::Half)
-                                bits.set(st);
+                                bits |= std::uint64_t {1} << st;
                         dst.triggers[at(t)] = bits;
-                        dst.hasContent = dst.hasContent || bits.any();
+                        dst.hasContent = dst.hasContent || bits != 0;
                     }
                 }
             }
@@ -460,6 +462,9 @@ void registerSceneManager(UiRouter& r, const std::shared_ptr<FrameState>& s)
     r.addCommand("track.delete", [s](const UiCommand& c) {
         return s->run(sc::resetTrack(s->project(), c.a, c.b, c.c != 0));
     });
+    r.addCommand("track.exchange", [s](const UiCommand& c) { // TRACK SETTING swap: a = scene, b / c = the tracks
+        return s->run(sc::swapTracks(s->project(), c.a, c.b, c.c));
+    });
 }
 
 void registerMixerAndTransport(UiRouter& r, const std::shared_ptr<FrameState>& s)
@@ -504,6 +509,35 @@ void registerMixerAndTransport(UiRouter& r, const std::shared_ptr<FrameState>& s
 }
 } // namespace
 
+namespace
+{
+// The screens that take the touch strip from the ribbon while their STRIP is on, in the engine's order
+// (EngineBridge, ControlId::RibbonStrip): the first one on has it. `also`: a second switch it needs (XFADER ON).
+struct StripTaker
+{
+    std::string_view label, key, also;
+};
+constexpr StripTaker kStripTakers[] = {{"XFADER", "xf.strip", "xf.enabled"}, {"XY FX", "xy.strip", {}}};
+static_assert(std::size(kStripTakers) <= gui::TouchStripView::kMaxOwners);
+
+// View "touchStrip": the takers whose STRIP is on (the status row's STRIP chips).
+void registerTouchStrip(UiRouter& router)
+{
+    auto view = std::make_shared<gui::TouchStripView>();
+    router.addView(gui::kTouchStripView, [view, &router] {
+        auto& values = router.values();
+        const auto on = [&values](std::string_view key) {
+            return key.empty() || (values.spec(key) != nullptr && values.get(key, 0) >= 0.5f);
+        };
+        view->count = 0;
+        for (const auto& t : kStripTakers)
+            if (values.spec(t.key) != nullptr && on(t.key) && on(t.also))
+                view->owners[static_cast<std::size_t>(view->count++)] = t.label;
+        return static_cast<const void*>(view.get());
+    });
+}
+} // namespace
+
 void registerFrameArea(UiRouter& router, AppContext& context)
 {
     if (context.bus == nullptr)
@@ -514,5 +548,8 @@ void registerFrameArea(UiRouter& router, AppContext& context)
     registerMixerAndTransport(router, state);
     frame::registerProjectViews(router, context);
     frame::registerRenderViews(router, context);
+    frame::registerXfaderViews(router, context);
+    frame::registerXyFxViews(router, context);
+    registerTouchStrip(router);
 }
 } // namespace app

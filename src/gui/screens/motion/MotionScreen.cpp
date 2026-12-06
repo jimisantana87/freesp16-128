@@ -46,7 +46,7 @@ using Kind = hal::ControlEvent::Kind;
 constexpr int kSlots = 64; // lint-ok: the lock slot bits of MotionView (std::uint64_t), not a track count
 constexpr int kSteps = core::kStepsPerPattern;
 constexpr int kVisibleLanes = 5;
-constexpr int kBeatSteps = 4, kBarSteps = core::kStepsPerBar;
+constexpr int kBeatSteps = 4, kBarSteps = core::kStepsPerPattern / 4;
 // The button row sits on the content bottom; the five lanes share the height above it (≥ 16 lpx clear of it).
 constexpr float kButtonY = L::contentBottom - 64;
 constexpr float kLaneY = 208, kLaneGap = 0,
@@ -621,7 +621,7 @@ private:
                     scaleText_[static_cast<std::size_t>(k)].view());
         }
         // Step numbers: every step up to one bar, else every 4th (the beats).
-        const int every = length_ <= kBarSteps ? 1 : length_ <= core::kStockStepsPerPattern ? kBeatSteps : 2 * kBeatSteps;
+        const int every = length_ <= kBarSteps ? 1 : kBeatSteps;
         for (int s = 0; s < length_; s += every)
         {
             stepNumbers_[static_cast<std::size_t>(s)].format("%d", s + 1);

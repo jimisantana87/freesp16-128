@@ -61,12 +61,27 @@ bool irMidi(const std::optional<ir::Track>& t)
 std::int64_t packed(int hi, int lo) { return (static_cast<std::int64_t>(hi) << 16) | lo; } // lint-ok: a 16-bit half
 
 // ── effects ──────────────────────────────────────────────────────────────────────────────────────────────────────
+// freesp16's own effects (no stock counterpart: written as Off), else null.
+const char* ownEffectName(model::EffectType t) noexcept
+{
+    switch (t)
+    {
+        case model::EffectType::VintagePitch: return "VINTAGE PITCH";
+        case model::EffectType::Limiter: return "LIMITER";
+        case model::EffectType::StereoImager: return "STEREO IMAGER";
+        case model::EffectType::TransientShaper: return "TRANSIENT SHAPER";
+        case model::EffectType::FreqShifter: return "FREQ SHIFTER";
+        case model::EffectType::Resonator: return "RESONATOR";
+        default: return nullptr;
+    }
+}
+
 void effectToIr(Ctx& c, const model::EffectSlot& in, ir::Effect& out, const std::string& path, bool insert)
 {
     const ir::Effect orig = out;
-    if (in.type == model::EffectType::VintagePitch)
+    if (const char* own = ownEffectName(in.type))
     {
-        c.lost(path + ".effectType", "VINTAGE PITCH", "Off", "freesp16's own effect (no stock counterpart)", As);
+        c.lost(path + ".effectType", own, "Off", "freesp16's own effect (no stock counterpart)", As);
         out.type = "Off";
     }
     else if (in.type == model::EffectType::Plugin)
@@ -437,7 +452,7 @@ Var patternSteps(const model::Pattern& in, const model::Scene& scene, const ir::
         const bool midi = isMidi(track.type);
         const bool wasMidi = origScene ? irMidi(origScene->tracks[static_cast<std::size_t>(t)]) : midi;
         const auto rules = midi ? midiLockRules() : sampleLockRules();
-        for (int step = 0; step < kStepCount; ++step) // the stock's 64; steps 65–128 are reported (patternLengthToIr)
+        for (int step = 0; step < core::kStepsPerPattern; ++step)
         {
             auto& rec = recs[recordIndex(step, t)];
             const auto& cell = in.cells[static_cast<std::size_t>(t)][static_cast<std::size_t>(step)];
@@ -637,20 +652,7 @@ ir::Project toIr(Ctx& c, const model::Project& p, const ir::Project& orig, int o
                                              : nullptr;
             if (! ip)
                 ip.emplace();
-            ip->length = std::min(pat.length, kStepCount);
-            if (pat.length > kStepCount)
-            {
-                int triggers = 0, locks = 0; // what steps 65–128 held, for the report
-                for (const auto& cells : pat.cells)
-                    for (int st = kStepCount; st < core::kStepsPerPattern; ++st)
-                        triggers += cells[static_cast<std::size_t>(st)].empty() ? 0 : 1;
-                for (const auto& l : pat.locks)
-                    locks += l.step >= kStepCount ? 1 : 0;
-                c.lost(where + kArrow + "Pattern " + std::to_string(q + 1),
-                       std::to_string(pat.length) + " steps (" + std::to_string(triggers) + " triggers, " +
-                           std::to_string(locks) + " locks after step 64)",
-                       "64 steps", "the stock's patterns hold 64 steps at most", Fw);
-            }
+            ip->length = pat.length;
             ip->mutes = flags(pat.trackMutes, origPat ? origPat->mutes : ir::V {});
             ip->solos = flags(pat.trackSolos, origPat ? origPat->solos : ir::V {});
             ip->steps = patternSteps(pat, sc, origScene, origPat, origVersion, tally);
@@ -793,18 +795,14 @@ void countWritten(MigrationReport& r, const model::Project& p, const Samples& sa
             for (std::size_t k = 0; k < pat.cells.size(); ++k)
             {
                 const bool midi = sc.tracks[k].type == model::TrackType::Midi;
-                for (int s = 0; s < kStepCount; ++s) // what the file holds: the stock's 64 steps
-                {
-                    const auto& cell = pat.cells[k][static_cast<std::size_t>(s)];
+                for (const auto& cell : pat.cells[k])
                     if (! cell.empty() && cell.trig != model::Trig::Param)
                     {
                         ++n.steps;
                         n.notes += midi ? 1 : 0;
                     }
-                }
             }
-            for (const auto& l : pat.locks)
-                n.locks += l.step < kStepCount ? 1 : 0;
+            n.locks += static_cast<int>(pat.locks.size());
         }
     }
     for (const auto& [key, k] : t.noSlot)

@@ -52,6 +52,8 @@ void Engine::prepare(const EngineConfig& config) // rt-ok: message thread (alloc
     for (int t = 0; t < kTracks; ++t)
         sources_.sample(t).voice().attachStretch(&stretch_, t);
     mixer_.prepare(fs, kBlockFrames);
+    peakHold_.setSampleRate(fs);
+    feedFrames_ = 0;
     mixer_.setTrimInMaster(false); // the output stage trims every logical output (MIX-023)
     router_.attach(&sources_, &mixer_);
     router_.prepare();
@@ -66,10 +68,16 @@ void Engine::prepare(const EngineConfig& config) // rt-ok: message thread (alloc
     ribbon_.prepare(fs);
     fx_.build(::fx::EffectRegistry::builtin(), {}, config.fxInstances);
     fx_.prepare(fs, kBlockFrames);
+    fx_.setSleepWhenSilent(config.fxSleep);
+    xfader_.prepare(fs);   // XFADER
+    xyFx_.build(::fx::EffectRegistry::builtin()); // XY FX: its own Master processors
+    xyFx_.prepare(fs, kBlockFrames);
+    xyFx_.setContext(&fx_.context());
+    xyFx_.setBlock(&ctx_); // LOOPER: the transport's grid
     slots_.attach(&sources_, &fx_, &mixer_);
     outputs_.prepare(fs);
-    outputs_.setTopology(config.topology);
-    afs_.prepare(fs, config.topology.analogLoop);
+    present_ = {0, 0}; // set by the first period
+    afs_.prepare(fs);
     sampling_.prepare(fs);
     midi_.prepare(fs);
     framesOut_ = 0;
@@ -121,6 +129,7 @@ void Engine::installScene(const scene::SceneImage& im) noexcept
         switcher_.setPatternLength(s, p, im.patternLength[static_cast<std::size_t>(p)]);
         switcher_.setPatternMuteSolo(s, p, im.patternMute[static_cast<std::size_t>(p)],
                                      im.patternSolo[static_cast<std::size_t>(p)]);
+        xfader_.setGroups(s, p, im.patternXfadeB[static_cast<std::size_t>(p)]);
     }
     switcher_.setSceneBpm(s, im.bpm);
     outputs_.set(mix::RoutingParam::AssignMode, sceneScope, static_cast<float>(im.assignMode));
@@ -337,9 +346,20 @@ void Engine::process(const AudioIO& io) noexcept
     framesOut_ += io.frames > 0 ? io.frames : 0;
     const int numIn = std::min(io.numIn, kInputs);
     const int numOut = std::min(io.numOut, kOutputs);
-    constexpr int fsPort = 2 * static_cast<int>(OutPort::FilterSend);
-    filterSendPort_ =
-        io.out != nullptr && numOut > fsPort + 1 && io.out[fsPort] != nullptr && io.out[fsPort + 1] != nullptr;
+    // What this period plays: a port both of whose sides got a buffer (MAIN always counts), each direct output.
+    AudioTopology present {bit(OutPort::Main), 0};
+    for (int p = 0; p < kPorts && io.out != nullptr && 2 * p + 1 < numOut; ++p)
+        if (io.out[2 * p] != nullptr && io.out[2 * p + 1] != nullptr)
+            present.outputs = static_cast<std::uint8_t>(present.outputs | bit(static_cast<OutPort>(p)));
+    for (int n = 0; n < kDirectChannels && io.out != nullptr && kDirectFirst + n < numOut; ++n)
+        if (io.out[kDirectFirst + n] != nullptr)
+            present.direct = static_cast<std::uint8_t>(present.direct | 1u << n);
+    if (present.outputs != present_.outputs || present.direct != present_.direct)
+    {
+        present_ = present;
+        outputs_.setTopology(present);
+    }
+    filterSendPort_ = present.has(OutPort::FilterSend);
     int done = 0;
     while (done < io.frames)
     {
@@ -395,6 +415,7 @@ void Engine::accumulateFeed() noexcept
         for (int c = 0; c < 2; ++c)
             feedAcc_.peak[k][c] = std::max(feedAcc_.peak[k][c], m.peak[k][c]);
     feedAcc_.clip |= m.clip;
+    feedFrames_ += kBlockFrames;
 }
 
 void Engine::publishFeed() noexcept
@@ -402,7 +423,14 @@ void Engine::publishFeed() noexcept
     for (int t = 0; t < kTracks; ++t)
         feedAcc_.position[static_cast<std::size_t>(t)] = sources_.sample(t).playPosition();
     feedAcc_.ppq = transport_.ppq();
+    const auto& anchor = midi_.clock().anchor();
+    feedAcc_.renderHeardNs =
+        anchor.valid && ! midi_.clock().synthetic()
+            ? static_cast<std::int64_t>(anchor.nsOf(static_cast<double>(ctx_.blockIndex) * kBlockFrames)) +
+                  anchor.leadNs
+            : 0;
     feedAcc_.patternStartPpq = b_->timing.patternStartPpq;
+    feedAcc_.patternPass = sequencer_.currentPass();
     {
         // The playhead is what is heard: the render's position less the output latency (the MIDI clock's lead).
         const auto& a = midi_.clock().anchor();
@@ -416,6 +444,12 @@ void Engine::publishFeed() noexcept
     feedAcc_.playing = transport_.playing();
     feedAcc_.scene = b_->timing.scene;
     feedAcc_.pattern = b_->timing.pattern;
+    feedAcc_.xfadePos = xfader_.position();
+    feedAcc_.xfadeAuto = xfader_.autoRunning();
+    feedAcc_.xfadeEngaged = xfader_.engaged();
+    feedAcc_.xfadeProgress = xfader_.autoProgress();
+    for (int t = 0; t < kTracks; ++t)
+        feedAcc_.xfadeGain[static_cast<std::size_t>(t)] = xfader_.gain(t);
     feedAcc_.pendingScene = switcher_.state().pendingScene;
     feedAcc_.pendingPattern = switcher_.state().pendingPattern;
     const auto row = arranger_.playing();
@@ -439,6 +473,11 @@ void Engine::publishFeed() noexcept
                                 : static_cast<double>(a.leadNs) / a.nsPerFrame;
         feedAcc_.leadFrames = static_cast<std::int32_t>(std::lround(lead));
     }
+    peakHold_.period(feedAcc_.peak, feedFrames_);
+    feedFrames_ = 0;
+    for (int k = 0; k < mix::kMeters; ++k)
+        for (int c = 0; c < 2; ++c)
+            feedAcc_.peakHold[k][c] = peakHold_.value(k, c);
     feed_.store(feedAcc_);
     feedAcc_.clip = 0;
     for (auto& k : feedAcc_.peak)
@@ -514,6 +553,16 @@ void Engine::stepTransport() noexcept
     const auto r = switcher_.process(ctx_, b.timing, transport_, mixer_, events_);
     if (r.sceneChanged)
         activateScene(b.timing.scene);
+    if (r.latched) // mute latch: the track mutes of the scene that plays from r.frame (the model follows the event)
+        for (int t = 0; t < kTracks; ++t)
+        {
+            const auto bit = 1u << t;
+            if (((r.latchedMute | r.latchedUnmute) & bit) == 0)
+                continue;
+            auto p = mixer_.strip(b.timing.scene, t);
+            p.mute = (r.latchedMute & bit) != 0;
+            mixer_.setStrip(b.timing.scene, t, p, r.frame);
+        }
 }
 
 void Engine::stepProducers() noexcept
@@ -580,10 +629,18 @@ void Engine::stepTracks() noexcept
         src.voice().grantPrimes(stretch_.grantPrimes(src.masterTempoStarts()));
     }
     fx_.fillHooks(hooks_);
+    // Tracks on a direct output leave the main bus (faded) for it (step 12).
+    mixer_.setMainExcluded(outputs_.directTracks());
     // The analog filter (step 9 to 13): its ports this block, its track point around that track's inserts.
     using model::input::kInReturnL, model::input::kInReturnR;
     afs_.beginBlock(filterSendPort_, b.inputs[kInReturnL], b.inputs[kInReturnR]);
     afs_.wrapHooks(hooks_);
+    {
+        const int ps = b.timing.scene, pp = b.timing.pattern;
+        xfader_.beginBlock(ps, pp, ctx_, static_cast<double>(switcher_.patternLength(ps, pp)) * seq::kQuartersPerStep);
+        hooks_.xfader = &xfader_;
+    }
+    hooks_.xyFx = &xyFx_;
     slots_.setKeepAlive(afs_.keepAliveMask());
     slots_.process(b, hooks_);
 }

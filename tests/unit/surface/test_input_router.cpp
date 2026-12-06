@@ -374,6 +374,32 @@ TEST_CASE("SHIFT + PATTERN: pattern-length mode on the step and BAR keys (SCN-01
     CHECK(r.router.steps().mode() == surface::KeyMode::Off);
 }
 
+TEST_CASE("length mode with a pad held sets that track's length, 1–64 (TRACK LENGTH)")
+{
+    Rig r;
+    r.press(sp16::Control::Shift);
+    r.tap(sp16::Control::Pattern);
+    r.release(sp16::Control::Shift);
+    REQUIRE(r.router.steps().mode() == surface::KeyMode::Length);
+    r.press(sp16::Control::Pad3);
+    r.tap(sp16::Control::Bar4);
+    CHECK(r.perf.trackSteps(0, 0, 2) == 64);
+    CHECK(r.perf.patternLength(0, 0) == 16); // the pattern keeps its length
+    r.tap(sp16::Control::Bar1);
+    r.tap(sp16::Control::Step3); // the last bar of 1: step 3
+    CHECK(r.perf.trackSteps(0, 0, 2) == 3);
+    r.release(sp16::Control::Pad3);
+    r.tap(sp16::Control::Step8); // no pad: the pattern's length again
+    CHECK(r.perf.patternLength(0, 0) == 8);
+    CHECK(r.perf.trackSteps(0, 0, 2) == 3);
+    CHECK(r.perf.trackSteps(0, 0, 0) == 8); // a track without its own follows the pattern
+    r.tap(sp16::Control::Pattern);
+    // Step entry on the 3-step track: only its bar, 3 steps.
+    r.shell.selected = 2;
+    r.tap(sp16::Control::Step2);
+    CHECK(r.perf.stepTrig(0, 0, 2, 1) == 1);
+}
+
 TEST_CASE("step entry: a press sets an empty step, a release clears a set one unless hold + turn locked it")
 {
     Rig r;
@@ -627,40 +653,60 @@ TEST_CASE("analog filter: ACTIVE and the pots go to the app's handler, not the s
     CHECK(f[sp16::Control::AfsOver].mode == surface::LampMode::On);
 }
 
-TEST_CASE("128 steps: the BAR keys page through eight bars; SHIFT + BAR jumps to bars 5–8")
+TEST_CASE("mute latch: MUTE + TRACK picks pads without sound or solo; stopped, the release mutes at once", "[latch]")
 {
     Rig r;
-    r.shell.selected = 3;
-    // Length: BAR 4, the lit key again = 8 bars; SHIFT + BAR 2 = 6 bars.
-    r.press(sp16::Control::Shift);
-    r.tap(sp16::Control::Pattern);
-    r.release(sp16::Control::Shift);
-    r.tap(sp16::Control::Bar4);
-    CHECK(r.perf.patternLength(0, 0) == 64);
-    r.tap(sp16::Control::Bar4);
-    CHECK(r.perf.patternLength(0, 0) == 128);
-    r.press(sp16::Control::Shift);
-    r.tap(sp16::Control::Bar2);
-    r.release(sp16::Control::Shift);
-    CHECK(r.perf.patternLength(0, 0) == 96);
-    r.tap(sp16::Control::Pattern);
-    r.perf.setPatternLength(0, 0, 128);
-    // Shown bar: bar 1 is shown, so BAR 1 (the lit key) turns the page to bar 5, again bar 1; BAR 2 on page 1 = bar 2.
-    r.tap(sp16::Control::Bar1);
-    CHECK(r.shell.bar == 4);
-    r.tap(sp16::Control::Bar1);
-    CHECK(r.shell.bar == 0);
-    r.tap(sp16::Control::Bar2);
-    CHECK(r.shell.bar == 1);
-    r.tap(sp16::Control::Bar1);
-    r.tap(sp16::Control::Bar1);
-    CHECK(r.shell.bar == 4);
-    r.tap(sp16::Control::Step2); // bar 5, step 2: pattern step 66 (0-based 65)
-    CHECK(r.perf.stepTrig(0, 0, 3, 65) == 1);
-    r.press(sp16::Control::Shift);
-    r.tap(sp16::Control::Bar3);
-    r.release(sp16::Control::Shift);
-    CHECK(r.shell.bar == 6);
-    r.tap(sp16::Control::Step16); // bar 7, step 16: pattern step 112
-    CHECK(r.perf.stepTrig(0, 0, 3, 111) == 1);
+    r.press(sp16::Control::PadModeMute);
+    r.press(sp16::Control::PadModeTrack);
+    CHECK(r.router.pads().latching());
+    CHECK(r.engine->router().padState().mode == engine::notes::PadMode::Play); // posted at the next drain
+    r.tap(sp16::Control::Pad3);
+    r.tap(sp16::Control::Pad5);
+    r.tap(sp16::Control::Pad5); // a tap again drops the pad
+    CHECK(r.router.pads().latchPicked() == (1u << 2));
+    CHECK(r.playedTracks().empty());
+    CHECK_FALSE(r.track(2).solo); // not the MUTE + pad solo chord
+    CHECK_FALSE(r.track(2).mute);
+    // Lamps: MUTE and TRACK blink fast, the picked pad blinks fast.
+    surface::LampFrame f;
+    r.router.lamps(f, {}, r.now);
+    CHECK(f[sp16::Control::PadModeMute].mode == surface::LampMode::BlinkFast);
+    CHECK(f[sp16::Control::PadModeTrack].mode == surface::LampMode::BlinkFast);
+    CHECK(f[sp16::Control::Pad3].mode == surface::LampMode::BlinkFast);
+    r.release(sp16::Control::PadModeTrack);
+    CHECK(r.router.pads().latching()); // MUTE still held
+    r.release(sp16::Control::PadModeMute);
+    CHECK_FALSE(r.router.pads().latching());
+    CHECK(r.track(2).mute); // stopped: at once
+    CHECK(r.router.pads().mode() == PadMode::Play); // the gesture is no mode change
+}
+
+TEST_CASE("mute latch: MUTE released first ends the gesture with TRACK; playing, the picked tracks are armed",
+          "[latch]")
+{
+    Rig r;
+    r.perf.play();
+    runBlocks(*r.engine, 20);
+    r.press(sp16::Control::PadModeMute);
+    r.press(sp16::Control::PadModeTrack);
+    r.tap(sp16::Control::Pad8);
+    r.release(sp16::Control::PadModeMute);
+    CHECK(r.router.pads().latching());
+    r.tap(sp16::Control::Pad9); // still picking while TRACK is held
+    r.release(sp16::Control::PadModeTrack);
+    CHECK_FALSE(r.router.pads().latching());
+    CHECK(r.perf.armedToMute() == ((1u << 7) | (1u << 8)));
+    CHECK_FALSE(r.track(7).mute); // waits for the pass end
+    surface::LampFrame f;
+    r.router.lamps(f, {}, r.now);
+    CHECK(f[sp16::Control::Pad8].mode == surface::LampMode::BlinkSlow);
+    CHECK(f[sp16::Control::Pad1].mode != surface::LampMode::BlinkSlow);
+    // A new gesture starts from the armed set: tapping pad 8 drops it.
+    r.press(sp16::Control::PadModeMute);
+    r.press(sp16::Control::PadModeTrack);
+    CHECK(r.router.pads().latchPicked() == ((1u << 7) | (1u << 8)));
+    r.tap(sp16::Control::Pad8);
+    r.release(sp16::Control::PadModeTrack);
+    r.release(sp16::Control::PadModeMute);
+    CHECK(r.perf.armedToMute() == (1u << 8));
 }

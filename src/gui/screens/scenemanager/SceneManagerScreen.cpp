@@ -62,7 +62,7 @@ namespace tk = ::gui::tokens;
 namespace L = layout;
 using Kind = hal::ControlEvent::Kind;
 constexpr int kLastScene = core::kScenes - 1, kLastPattern = core::kPatterns - 1;
-constexpr int kStepsPerBar = core::kStepsPerBar;
+constexpr int kStepsPerBar = 16; // lint-ok: steps per bar (4 beats of 4 steps), not a track count
 constexpr int kNameColumn = 4, kColourColumn = 5; // strip columns of NAME / COLOR on the PATTERN tab
 
 // --- descriptors ------------------------------------------------------------------------------------------------
@@ -103,14 +103,11 @@ constexpr RectF trackCell(int t) noexcept // pad order: 13–16 on top
 {
     return {744 + 132 * static_cast<float>((t - 1) % 4), 184 + 80 * static_cast<float>(3 - (t - 1) / 4), 124, 72};
 }
-// The overview is 960 lpx wide: four bars of 240 (15 a step), or eight of 120 when the pattern is longer than four.
-constexpr float kGx = 288, kGridW = 960, kRowY0 = 212, kRowH = 18;
+constexpr float kGx = 288, kStepW = 15, kRowY0 = 212, kRowH = 18;
 constexpr const char* kNumbers[] = {"1", "2",  "3",  "4",  "5",  "6",  "7",  "8",
                                     "9", "10", "11", "12", "13", "14", "15", "16"};
 constexpr const char* kBeatLabels[] = {"1.1", "1.2", "1.3", "1.4", "2.1", "2.2", "2.3", "2.4",
-                                         "3.1", "3.2", "3.3", "3.4", "4.1", "4.2", "4.3", "4.4",
-                                         "5.1", "5.2", "5.3", "5.4", "6.1", "6.2", "6.3", "6.4",
-                                         "7.1", "7.2", "7.3", "7.4", "8.1", "8.2", "8.3", "8.4"};
+                                         "3.1", "3.2", "3.3", "3.4", "4.1", "4.2", "4.3", "4.4"};
 constexpr RailItemSpec kTabs[] = {{RailItemSpec::Kind::Button, "PATTERN"},
                                   {RailItemSpec::Kind::Button, "SEQ."},
                                   {RailItemSpec::Kind::Button, "TRACK"}};
@@ -382,7 +379,7 @@ public:
             }
             if (mem.tab == 1) // the rotary moves the selection's start bar (a tap on the ruler too)
             {
-                seqStartBar_ = std::clamp(seqSelection().first + e.value, 0, seqGridBars() - 1);
+                seqStartBar_ = std::clamp(seqSelection().first + e.value, 0, 3);
                 return true;
             }
             return false;
@@ -419,15 +416,10 @@ public:
                 return tap(touch::x(e), touch::y(e));
             if (e.value == touch::kDrag && draggingSelection_)
             {
-                const int bar = std::clamp(static_cast<int>((touch::x(e) - kGx) / barW()), 0, seqGridBars() - 1);
-                rowTapMoved_ = rowTapMoved_ || bar != seqStartBar_;
-                seqStartBar_ = bar;
+                seqStartBar_ = std::clamp(static_cast<int>((touch::x(e) - kGx) / 240), 0, 3);
                 return true;
             }
-            if (draggingSelection_ && ! rowTapMoved_ && rowTapTrack_ > 0)
-                editFromOverview(rowTapTrack_, seqStartBar_);
             draggingSelection_ = false; // up
-            rowTapTrack_ = 0;
             return true;
         }
         return false;
@@ -469,7 +461,7 @@ private:
     bool trackHasTriggers(int scene0, int pattern0, int track0) const
     {
         const auto* pt = patternOf(scene0, pattern0);
-        return pt != nullptr && pt->triggers[static_cast<std::size_t>(track0 & (core::kTracks - 1))].any();
+        return pt != nullptr && pt->triggers[static_cast<std::size_t>(track0 & (core::kTracks - 1))] != 0;
     }
     std::string_view sceneName(int scene0) const
     {
@@ -529,21 +521,6 @@ private:
     int seqBars() const
     {
         return std::max(1, (patternLength(seqScene(), seqPattern()) + kStepsPerBar - 1) / kStepsPerBar);
-    }
-    // The bars the overview draws (4, or 8 for a longer pattern) and their width.
-    int seqGridBars() const { return seqBars() > core::kBarKeys ? core::kBarsPerPattern : core::kBarKeys; }
-    float barW() const { return kGridW / static_cast<float>(seqGridBars()); }
-    float stepW() const { return barW() / static_cast<float>(kStepsPerBar); }
-    // SEQ. is an overview (copy / paste / delete bars); a tap on a track's row picks what the step keys edit: that
-    // track is selected and its bar is the one the step keys show (BAR keys page 1–4 / 5–8). The pattern is the one
-    // the overview shows when it is the current one.
-    void editFromOverview(int track, int bar0)
-    {
-        shell_->selectTrack(track);
-        shell_->state().shownBar = std::clamp(bar0, 0, core::kBarsPerPattern - 1);
-        char text[64];
-        std::snprintf(text, sizeof text, "TRACK %d \u00b7 BAR %d ON THE STEP KEYS", track, bar0 + 1);
-        shell_->showToast(std::string_view(text));
     }
     std::pair<int, int> seqSelection() const // first bar 0-based, bar count
     {
@@ -957,18 +934,10 @@ private:
         }
         if (mem.tab == 1)
         {
-            if (y >= 180 && y < 208 && x >= kGx && x < kGx + kGridW)
-                seqStartBar_ = static_cast<int>((x - kGx) / barW()); // a tap on a ruler bar moves the start (our choice)
-            else if (y >= kRowY0 - 16 && y < kRowY0 + core::kTracks * kRowH && x >= kGx && x < kGx + kGridW)
-            {
+            if (y >= 180 && y < 208 && x >= kGx && x < kGx + 960)
+                seqStartBar_ = static_cast<int>((x - kGx) / 240); // a tap on a ruler bar moves the start (our choice)
+            else if (y >= kRowY0 - 16 && y < kRowY0 + core::kTracks * kRowH && x >= kGx && x < kGx + 960)
                 draggingSelection_ = true; // a drag on the overview moves the selection's start bar (‹ › handle)
-                // A tap (no drag) on a track's row: that track, that bar on the step keys (editFromOverview).
-                const int bar = std::clamp(static_cast<int>((x - kGx) / barW()), 0, seqGridBars() - 1);
-                rowTapTrack_ = y >= kRowY0 ? std::clamp(static_cast<int>((y - kRowY0) / kRowH), 0, core::kTracks - 1) + 1 : 0;
-                rowTapMoved_ = false;
-                if (rowTapTrack_ > 0)
-                    seqStartBar_ = bar;
-            }
             else if (x >= 232 && x < 264 && y >= kRowY0 && y < kRowY0 + core::kTracks * kRowH)
                 setParam("sceneManager.seq.track", std::floor((y - kRowY0) / kRowH));
             return true;
@@ -1103,27 +1072,26 @@ private:
         if (pat == nullptr)
             return;
         const int len = std::min(pat->length, core::kStepsPerPattern);
-        const float sw = stepW(), gap = sw > 10 ? 5.0f : 2.0f; // 15 lpx steps: 5 lpx gaps; 7.5 lpx: 2
         for (int t = 0; t < core::kTracks; ++t)
         {
             const bool loop = state_->tracks[static_cast<std::size_t>(t)].loopGlyph == "\xE2\x9F\xB2";
             const float ry = kRowY0 + static_cast<float>(t) * kRowH;
             const auto steps = pat->triggers[static_cast<std::size_t>(t)];
-            const auto hasTrigger = [&steps](int st) { return steps.test(st); };
+            const auto hasTrigger = [steps](int st) { return (steps >> st & 1u) != 0; };
             for (int st = 0; st < len; ++st)
             {
                 if (! hasTrigger(st))
                     continue;
-                float w = sw - gap;
+                float w = kStepW - 5;
                 if (loop) // loops and long notes span to the next trigger (or the pattern end)
                 {
                     int next = st + 1;
                     while (next < len && ! hasTrigger(next))
                         ++next;
-                    w = static_cast<float>(next - st) * sw - (gap - 1);
+                    w = static_cast<float>(next - st) * kStepW - 4;
                 }
                 hits_.push_back(
-                    {{kGx + static_cast<float>(st) * sw + gap / 2.5f, ry + 4, w, 10}, static_cast<std::uint8_t>(t)});
+                    {{kGx + static_cast<float>(st) * kStepW + 2, ry + 4, w, 10}, static_cast<std::uint8_t>(t)});
             }
         }
     }
@@ -1141,26 +1109,24 @@ private:
         line_.format("SCENE %02d \xC2\xB7 PATTERN %02d", scene + 1, pattern + 1);
         dl.text(236, 164, Align::Left, TextStyleId::Caption, p.text2, line_.view());
         dl.fill({224, 176, 1040, 336}, p.surface1, tk::radiusM);
-        const int bars = seqBars(), gridBars = seqGridBars();
-        const float bw = barW(), beatW = bw / 4;
-        for (int bar = 0; bar < gridBars; ++bar)
+        const int bars = seqBars();
+        for (int bar = 0; bar < 4; ++bar)
         {
-            const float bx = kGx + bw * static_cast<float>(bar);
+            const float bx = kGx + 240 * static_cast<float>(bar);
             const bool lit = bar < bars;
-            dl.fill({bx, 180, bw, 28}, lit ? p.surface3 : p.surface2);
+            dl.fill({bx, 180, 240, 28}, lit ? p.surface3 : p.surface2);
             for (int beat = 0; beat < 4; ++beat)
             {
-                if (gridBars <= core::kBarKeys || beat == 0) // eight bars: the bar numbers only (30 lpx beats)
-                    dl.text(bx + beatW * static_cast<float>(beat) + 6, 194, Align::Left, TextStyleId::Caption,
-                            lit ? (beat == 0 ? p.text1 : p.text2) : p.text3, kBeatLabels[bar * 4 + beat]);
-                const float lx = bx + beatW * static_cast<float>(beat);
+                dl.text(bx + 60 * static_cast<float>(beat) + 6, 194, Align::Left, TextStyleId::Caption,
+                        lit ? (beat == 0 ? p.text1 : p.text2) : p.text3, kBeatLabels[bar * 4 + beat]);
+                const float lx = bx + 60 * static_cast<float>(beat);
                 if (beat == 0)
                     dl.fill({lx - 1, 212, 2, 288}, p.borderStrong);
                 else
                     dl.fill({lx - 0.5f, 212, 1, 288}, p.border);
             }
         }
-        dl.fill({kGx + kGridW - 1, 212, 2, 288}, p.borderStrong);
+        dl.fill({kGx + 960 - 1, 212, 2, 288}, p.borderStrong);
         for (int t = 1; t <= core::kTracks; ++t)
         {
             const float ry = kRowY0 + static_cast<float>(t - 1) * kRowH;
@@ -1168,16 +1134,16 @@ private:
             dl.fill({232, ry + 2, 32, 14}, has ? theme::trackColour(t) : theme::trackColour(t, true), 3);
             dl.text(248, ry + 9, Align::Centre, TextStyleId::Caption, has ? p.onAccent : p.text1, kNumbers[t - 1]);
             if (t % 2 == 0)
-                dl.fill({kGx, ry, kGridW, kRowH}, theme::withOpacity(p.surface2, 0.35f));
+                dl.fill({kGx, ry, 960, kRowH}, theme::withOpacity(p.surface2, 0.35f));
         }
         rebuildOverview();
         for (const auto& h : hits_)
             dl.fill(h.r, theme::trackColour(h.track + 1), 2);
-        for (int bar = bars; bar < gridBars; ++bar) // beyond the pattern length: 50 % bg over the rows
-            dl.fill({kGx + bw * static_cast<float>(bar), 212, bw, 288}, theme::withOpacity(p.bg, 0.5f));
+        for (int bar = bars; bar < 4; ++bar) // beyond the pattern length: 50 % bg over the rows
+            dl.fill({kGx + 240 * static_cast<float>(bar), 212, 240, 288}, theme::withOpacity(p.bg, 0.5f));
         // Selection.
         const auto [start, len] = seqSelection();
-        const float sx = kGx + bw * static_cast<float>(start), sw = bw * static_cast<float>(len);
+        const float sx = kGx + 240 * static_cast<float>(start), sw = 240 * static_cast<float>(len);
         const float sy = seqAll() ? kRowY0 : kRowY0 + static_cast<float>(seqTrack()) * kRowH;
         const float sh = seqAll() ? core::kTracks * kRowH : kRowH;
         dl.stroke({sx - 1, sy - 1, sw + 2, sh + 2}, p.accent, 2, 3);
@@ -1241,8 +1207,6 @@ private:
     int chosenTrack_ = 0;
     int seqStartBar_ = 0;
     bool draggingSelection_ = false;
-    int rowTapTrack_ = 0;      // 1–16: the row a tap went down on (SEQ.), 0 = the ruler / none
-    bool rowTapMoved_ = false; // the tap became a drag of the selection
     std::pair<int, int> pending_{0, 0};
     const StripSpec* boundStrip_ = nullptr;
     std::uint16_t trackMask_ = 0;

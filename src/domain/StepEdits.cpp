@@ -14,7 +14,7 @@ namespace domain
 {
 namespace
 {
-constexpr int kBarSteps = core::kStepsPerBar; // the 16 step keys show one bar
+constexpr int kBarSteps = core::kStepsPerPattern / 4; // the 16 step keys show a quarter of the longest pattern
 
 const model::Pattern& patternOf(const model::Project& p, TrackPattern at) noexcept
 {
@@ -38,21 +38,22 @@ StepRange shiftRange(int length, int bar) noexcept
     const int len = std::clamp(length, 1, core::kStepsPerPattern);
     if (bar < 0)
         return {0, len};
-    const int first = std::min(bar, core::kBarsPerPattern - 1) * kBarSteps;
+    const int first = std::min(bar, 3) * kBarSteps;
     return first >= len ? StepRange {first, 0} : StepRange {first, std::min(len - first, kBarSteps)};
 }
 
-core::StepMask barSteps(int bar, std::uint32_t mask) noexcept
+std::uint64_t barSteps(int bar, std::uint32_t mask) noexcept
 {
-    const int b = std::clamp(bar, 0, core::kBarsPerPattern - 1);
-    return core::StepMask::bar(b * kBarSteps, mask & 0xFFFFu);
+    const int b = std::clamp(bar, 0, 3);
+    return static_cast<std::uint64_t>(mask & 0xFFFFu) << (b * kBarSteps);
 }
 
-int countTriggers(const model::Pattern& p, int track, const core::StepMask& steps) noexcept
+int countTriggers(const model::Pattern& p, int track, std::uint64_t steps) noexcept
 {
     const auto& cells = p.cells[static_cast<std::size_t>(track & (core::kTracks - 1))];
     int n = 0;
-    steps.forEach([&](int s) { n += cells[static_cast<std::size_t>(s)].empty() ? 0 : 1; });
+    for (std::uint64_t m = steps; m != 0; m &= m - 1)
+        n += cells[static_cast<std::size_t>(std::countr_zero(m))].empty() ? 0 : 1;
     return n;
 }
 
@@ -82,37 +83,40 @@ void rotateTrack(model::Pattern& p, int track, StepRange r, int detents) noexcep
         std::sort(p.locks.begin(), p.locks.end(), model::StepLock::before);
 }
 
-int clearSteps(model::Pattern& p, int track, const core::StepMask& steps)
+int clearSteps(model::Pattern& p, int track, std::uint64_t steps)
 {
     const auto t = static_cast<std::size_t>(track & (core::kTracks - 1));
     int n = 0;
-    steps.forEach([&](int s) {
-        auto& c = p.cells[t][static_cast<std::size_t>(s)];
+    for (std::uint64_t m = steps; m != 0; m &= m - 1)
+    {
+        auto& c = p.cells[t][static_cast<std::size_t>(std::countr_zero(m))];
         n += c.empty() ? 0 : 1;
         c = model::StepCell {};
-    });
-    std::erase_if(p.locks, [&](const model::StepLock& l) { return l.track == t && steps.test(l.step); });
+    }
+    std::erase_if(p.locks, [&](const model::StepLock& l) { return l.track == t && (steps >> l.step & 1u) != 0; });
     return n;
 }
 
-int zeroOffsets(model::Pattern& p, int track, const core::StepMask& steps)
+int zeroOffsets(model::Pattern& p, int track, std::uint64_t steps)
 {
     const auto t = static_cast<std::size_t>(track & (core::kTracks - 1));
     int n = 0;
-    steps.forEach([&](int s) {
+    for (std::uint64_t m = steps; m != 0; m &= m - 1)
+    {
+        const int s = std::countr_zero(m);
         auto& c = p.cells[t][static_cast<std::size_t>(s)];
         const bool locked = p.clearLock(s, static_cast<int>(t), model::LockSlot::Offset);
         if (c.offset != 0 || locked)
             ++n;
         c.offset = 0;
-    });
+    }
     return n;
 }
 
 bool shiftSteps(edit::CommandBus& bus, TrackPattern at, int bar, int detents)
 {
     const auto& now = patternOf(bus.project(), at);
-    const auto r = shiftRange(now.length, bar);
+    const auto r = shiftRange(now.trackSteps(at.track), bar); // the track's own steps (TRACK LENGTH)
     if (r.count < 2 || detents % r.count == 0)
         return false;
     model::Pattern next = now;
@@ -123,7 +127,22 @@ bool shiftSteps(edit::CommandBus& bus, TrackPattern at, int bar, int detents)
     return true;
 }
 
-int clearTriggers(edit::CommandBus& bus, TrackPattern at, const core::StepMask& steps)
+bool setTrackLength(edit::CommandBus& bus, TrackPattern at, int steps)
+{
+    const auto& now = patternOf(bus.project(), at);
+    int n = std::clamp(steps, 0, core::kStepsPerPattern);
+    if (n == now.length) // the pattern's own length: follow it (a later PATTERN LENGTH moves the track too)
+        n = 0;
+    const auto t = static_cast<std::size_t>(at.track & (core::kTracks - 1));
+    if (now.trackLength[t] == n)
+        return false;
+    model::Pattern next = now;
+    next.trackLength[t] = n;
+    commit(bus, at, std::move(next), "TRACK LENGTH", edit::Coalesce::Yes);
+    return true;
+}
+
+int clearTriggers(edit::CommandBus& bus, TrackPattern at, std::uint64_t steps)
 {
     const auto& now = patternOf(bus.project(), at);
     model::Pattern next = now;
@@ -134,7 +153,7 @@ int clearTriggers(edit::CommandBus& bus, TrackPattern at, const core::StepMask& 
     return n;
 }
 
-int quantizeOffsets(edit::CommandBus& bus, TrackPattern at, const core::StepMask& steps)
+int quantizeOffsets(edit::CommandBus& bus, TrackPattern at, std::uint64_t steps)
 {
     const auto& now = patternOf(bus.project(), at);
     model::Pattern next = now;
@@ -171,16 +190,15 @@ int clearAllLocks(edit::CommandBus& bus, TrackPattern at)
     return static_cast<int>(n);
 }
 
-std::uint64_t lockedSlots(const model::Pattern& p, int track, core::StepMask* steps) noexcept
+std::uint64_t lockedSlots(const model::Pattern& p, int track, std::uint64_t* steps) noexcept
 {
     const auto t = static_cast<unsigned>(track & (core::kTracks - 1));
-    std::uint64_t slots = 0;
-    core::StepMask at;
+    std::uint64_t slots = 0, at = 0;
     for (const auto& l : p.locks)
-        if (l.track == t && l.step < p.length)
+        if (l.track == t && l.step < p.trackSteps(static_cast<int>(t)))
         {
             slots |= std::uint64_t {1} << static_cast<int>(l.slot);
-            at.set(l.step);
+            at |= std::uint64_t {1} << l.step;
         }
     if (steps != nullptr)
         *steps = at;

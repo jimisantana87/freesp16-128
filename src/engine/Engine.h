@@ -38,9 +38,12 @@
 #include "engine/afs/AnalogFilterSlot.h"
 #include "engine/fx/FxPlugin.h"
 #include "engine/fx/FxSlotBank.h"
+#include "engine/mix/Xfader.h"
+#include "engine/fx/XyFx.h"
 #include "engine/midi_rt/MidiStage.h"
 #include "engine/mix/Mixer.h"
 #include "engine/mix/OutputRouterStage.h"
+#include "engine/mix/PeakHold.h"
 #include "engine/mix/TrackSlot.h"
 #include "engine/mod/LfoStage.h"
 #include "engine/mod/ModMatrix.h"
@@ -64,6 +67,7 @@
 
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <type_traits>
@@ -72,7 +76,8 @@ namespace engine
 {
 // One device callback's buffers: logical channels only (the app maps the device's physical channels).
 //   in[c]   engine input channel c (model/InputCodes.h order), null = absent; numIn ≤ kMaxInputs
-//   out[c]  logical output channel c = OutPort c / 2, side c % 2 (Topology.h order), null = not present
+//   out[c]  logical output channel c = OutPort c / 2, side c % 2 (Topology.h order), then the direct outputs from
+//           kDirectFirst; null = not present
 struct AudioIO
 {
     const float* const* in = nullptr;
@@ -109,10 +114,11 @@ private:
 struct EngineConfig
 {
     double sampleRate = core::kEngineRate;
-    AudioTopology topology {};
     // D7: AllTypes pre-allocates every FX type in every slot (tests, goldens, the desktop); OnDemand holds the live,
     // the fading and one prefetched instance per slot (the unit) — the bridge then makes the instances (collect()).
     ::fx::Instances fxInstances = ::fx::Instances::AllTypes;
+    // The units: Insert and Send effects sleep on silence (fx/FxProcessor.h); off for the tests, goldens and desktop.
+    bool fxSleep = false;
 };
 
 // What the UI shows of the engine (meters, play positions, transport), published once per device period through a
@@ -122,11 +128,14 @@ struct EngineConfig
 struct UiFeed
 {
     float peak[mix::kMeters][2] {};
+    float peakHold[mix::kMeters][2] {}; // the held peak per meter, linear (mix::PeakHold)
     std::uint32_t clip = 0;
     std::array<float, kTracks> position {}; // play position 0–1 of each track's sample voice, −1 idle
+    std::int64_t renderHeardNs = 0;         // when the rendered PPQ reaches the output
     double ppq = 0.0;                       // the transport's position (the render's)
     double heardPpq = 0.0;                  // the position being heard (ppq less the output latency): the playhead
     double patternStartPpq = 0.0;           // where the current pattern's pass started (its step 1)
+    long long patternPass = 0;              // that pass's number in the run (TRACK LENGTH's free-running tracks)
     float bpm = 0.0f;                       // the stored tempo
     bool playing = false;
     std::uint8_t scene = 0, pattern = 0;    // current scene / pattern (0-based)
@@ -145,6 +154,14 @@ struct UiFeed
     bool syncLost = false;                  // the followed source is lost now (the transport keeps its tempo)
     std::int32_t periodFrames = 0;          // the device's period (the audio input's latency estimate)
     std::int32_t leadFrames = 0;            // frames from render to heard (the output latency; 0 = unknown)
+    // The heard step counted from the pass start (negative just after a wrap while the output latency still plays the
+    // previous pass's last step), and the run step: the pass's number × the pattern's length + that step.
+    long long heardStep() const noexcept { return static_cast<long long>(std::floor((heardPpq - patternStartPpq) * 4.0)); }
+    long long heardRunStep(int patternLength) const noexcept { return patternPass * patternLength + heardStep(); }
+    // XFADER: the fader 0 = A … 1 = B, AUTO running and its progress 0–1, each track's crossfade gain.
+    float xfadePos = 0.0f, xfadeProgress = 0.0f;
+    bool xfadeAuto = false, xfadeEngaged = false;
+    std::array<float, kTracks> xfadeGain {};
 };
 static_assert(std::is_trivially_copyable_v<UiFeed>);
 
@@ -153,7 +170,7 @@ class Engine
 public:
     static constexpr int kMaxPeriod = 4096;
     static constexpr int kInputs = model::input::kMaxInputs;
-    static constexpr int kOutputs = 2 * kPorts;
+    static constexpr int kOutputs = kOutputChannels;
     using DrainHook = void (*)(void* user, Engine&) noexcept;
 
     Engine();
@@ -191,6 +208,8 @@ public:
     afs::AnalogFilterSlot& analogFilter() noexcept { return afs_; }
     fxbank::FxSlotBank& fx() noexcept { return fx_; }
     const fxbank::FxSlotBank& fx() const noexcept { return fx_; }
+    mix::Xfader& xfader() noexcept { return xfader_; }
+    fxbank::XyFx& xyFx() noexcept { return xyFx_; }
     voice::stretch::StretcherBank& stretchBank() noexcept { return stretch_; }
     mix::Mixer& mixer() noexcept { return mixer_; }
     mix::TrackSlots& tracks() noexcept { return slots_; }
@@ -292,6 +311,8 @@ private:
     void publishFeed() noexcept;    // end of every process()
     base::rt::SeqLock<UiFeed> feed_ {};
     UiFeed feedAcc_ {};
+    mix::PeakHold peakHold_ {};
+    int feedFrames_ = 0; // frames accumulated into feedAcc_ since the last publish
     std::unique_ptr<core::capture::CaptureRing> inputTap_;
     std::atomic<int> inputTapUsers_ {0};
     std::atomic<int> inputTapSource_ {0}; // LINE IN
@@ -331,10 +352,13 @@ private:
     mod::MotionPlayer motion_;
     mod::Ribbon ribbon_;
     fxbank::FxSlotBank fx_;
+    mix::Xfader xfader_; // XFADER
+    fxbank::XyFx xyFx_; // XY FX
     mix::Hooks hooks_ {};
     afs::AnalogFilterSlot afs_;
     std::array<afs::AfsConfig, kScenes> afsScenes_ {};
     bool filterSendPort_ = false; // this period's device has the FilterSend output
+    AudioTopology present_ {0, 0}; // what this period plays (ports, direct outputs), applied when it changes
     mix::TrackSlots slots_;
     mix::OutputRouterStage outputs_;
     taps::SamplingStage sampling_;

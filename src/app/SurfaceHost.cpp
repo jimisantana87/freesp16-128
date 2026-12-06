@@ -2,6 +2,7 @@
 
 #include "app/EngineHost.h"
 #include "app/SettingsValues.h"
+#include "app/units/Unit.h"
 #include "deck/base/Log.h"
 #include "deck/boards/sp16/Controls.h"
 #include "deck/hal/Input.h"
@@ -97,15 +98,20 @@ public:
         auto& storage = platform_->storage();
         storage.syncAll();
         int ejected = 0;
+        bool kept = false;
         for (const auto& v : storage.volumes())
-            if (v.removable)
+            if (v.removable && v.system)
+                kept = true; // the boot stick: the menu, its log and our data live there
+            else if (v.removable)
             {
                 if (auto r = storage.eject(v.id); r)
                     ++ejected;
                 else
                     DECK_LOG_WARN("surface", "eject %s: %s", v.id.c_str(), r.error().message.c_str());
             }
-        shell_.showToast(ejected > 0 ? "USB STOP: the media can be removed" : "USB STOP: nothing to remove");
+        shell_.showToast(ejected > 0 ? (kept ? "USB STOP: the media can be removed, the boot stick stays"
+                                             : "USB STOP: the media can be removed")
+                                     : (kept ? "USB STOP: the boot stick stays mounted" : "USB STOP: nothing to remove"));
     }
 
 private:
@@ -134,6 +140,8 @@ SurfaceHost::SurfaceHost(gui::Shell& shell, edit::CommandBus& bus, EngineHost* e
       router_(perf_, *port_)
 {
     router_.log = [](const std::string& line) { DECK_LOG_DEBUG("surface", "%s", line.c_str()); };
+    if (platform != nullptr) // the controls only this unit has (app/units)
+        unitSection_ = unitOf(platform->board()).section({shell, *port_, engine, settings});
     // The ANALOG FILTER section: ACTIVE toggles afs.active, DRIVE and HP CUTOFF set their afs.* values (0–1023; LP
     // CUTOFF / RESONANCE act on the analog board only).
     router_.analogFilter = [this](const hal::ControlEvent& e)
@@ -160,7 +168,8 @@ SurfaceHost::~SurfaceHost() = default;
 
 void SurfaceHost::control(const hal::ControlEvent& e, double nowMs)
 {
-    router_.handle(e, nowMs);
+    if (! unitSection_ || ! unitSection_->control(e))
+        router_.handle(e, nowMs);
     changed_ = true;
 }
 
@@ -194,6 +203,8 @@ bool SurfaceHost::frame(double nowMs, const engine::UiFeed* feed)
         router_.setDirectPads(direct);
     if (feed != nullptr)
     {
+        if (unitSection_)
+            unitSection_->frame(*feed, perf_.nudging() != 0);
         perf_.observe(feed->playing, feed->scene, feed->pattern, feed->blocks);
         perf_.observeQueued(feed->pendingScene, feed->pendingPattern);
     }
@@ -201,7 +212,8 @@ bool SurfaceHost::frame(double nowMs, const engine::UiFeed* feed)
     {
         engine::EngineEvent ev;
         while (engine_->engine().events().pop(ev))
-            if (! recorder_.onEvent(ev, perf_.currentScene(), perf_.currentPattern()) && engineEvent)
+            if (! recorder_.onEvent(ev, perf_.currentScene(), perf_.currentPattern()) && ! perf_.onEngineEvent(ev) &&
+                engineEvent)
                 engineEvent(ev);
     }
     recorder_.update(perf_.recArmed(), perf_.transport() != domain::TransportState::Stopped);
@@ -209,9 +221,14 @@ bool SurfaceHost::frame(double nowMs, const engine::UiFeed* feed)
     // The status row: REC armed, the pads' MUTE / SOLO badge.
     auto& st = shell_.state();
     st.recArmed = perf_.recArmed();
-    st.padMuteView = router_.pads().muteHeld()                     ? gui::UiState::PadMuteView::Solo
-                     : router_.pads().mode() == domain::PadMode::Mute ? gui::UiState::PadMuteView::Mute
-                                                                      : gui::UiState::PadMuteView::None;
+    using View = gui::UiState::PadMuteView;
+    st.padMuteView = router_.pads().latching()                        ? View::Latch // mute latch: MUTE + TRACK held
+                     : router_.pads().muteHeld()                      ? View::Solo
+                     : perf_.muteArmed()                              ? View::Armed // waiting for the pattern end
+                     : router_.pads().mode() == domain::PadMode::Mute ? View::Mute
+                                                                      : View::None;
+    if (perf_.takeArmCanceled())
+        shell_.showToast("ARM CANCELED");
     paintLamps(nowMs, feed);
     const bool changed = changed_;
     changed_ = false;
@@ -230,9 +247,10 @@ void SurfaceHost::paintLamps(double nowMs, const engine::UiFeed* feed)
         // The step being heard of the current pattern (from its pass start, less the output latency): the step a
         // pad hit is recorded on.
         const long long length = std::max(1, perf_.patternLength(perf_.currentScene(), perf_.currentPattern()));
-        const auto step = static_cast<long long>(std::floor((feed->heardPpq - feed->patternStartPpq) * 4.0));
+        const auto step = feed->heardStep();
         lf.playing = true;
         lf.playStep = static_cast<int>((step % length + length) % length);
+        lf.runStep = std::max(0LL, feed->heardRunStep(static_cast<int>(length)));
         lf.beatPhase = feed->heardPpq - std::floor(feed->heardPpq);
         const double intoStep = feed->heardPpq * 4.0 - std::floor(feed->heardPpq * 4.0); // 0…1
         lf.stepSinceMs = nowMs - intoStep * 15000.0 / std::max(1.0, static_cast<double>(feed->bpm));
@@ -242,6 +260,8 @@ void SurfaceHost::paintLamps(double nowMs, const engine::UiFeed* feed)
     lf.afsActive = shell_.values().spec("afs.active") != nullptr && shell_.values().get("afs.active", 0) >= 0.5f;
     surface::LampFrame f;
     router_.lamps(f, lf, nowMs);
+    if (unitSection_)
+        unitSection_->lamps(f);
     surface::apply(f, nowMs, router_.options().brightness, *panel);
 }
 } // namespace app

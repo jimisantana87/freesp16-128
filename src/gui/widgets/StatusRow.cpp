@@ -119,9 +119,14 @@ void StatusRow::build(DrawList& dl, const UiContext& ctx) const
     // MUTE / SOLO: a filled badge, right-aligned before the indicators, the MUTE MODE detail after it.
     if (model_.padMute != UiState::PadMuteView::None)
     {
-        const bool solo = model_.padMute == UiState::PadMuteView::Solo;
-        const std::string_view label = solo ? "SOLO" : "MUTE";
-        const auto detail = solo ? std::string_view{} : model_.muteMode;
+        using View = UiState::PadMuteView;
+        const auto view = model_.padMute;
+        const bool solo = view == View::Solo, armed = view == View::Armed; // warn: SOLO, MUTES ARMED
+        const std::string_view label = solo                  ? "SOLO"
+                                       : armed               ? "MUTES ARMED"
+                                       : view == View::Latch ? "MUTE LATCH"
+                                                             : "MUTE";
+        const auto detail = view == View::Mute ? model_.muteMode : std::string_view{};
         // In Label, so the badge reads well beside the screen's name.
         const auto labelW = [&ctx](std::string_view s)
         { return ctx.measure ? ctx.measure(TextStyleId::Label, s) : 9.0f * static_cast<float>(s.size()); };
@@ -132,8 +137,33 @@ void StatusRow::build(DrawList& dl, const UiContext& ctx) const
             right -= labelW(detail) + static_cast<float>(tk::space[3]);
         }
         const float w = labelW(label) + 2 * static_cast<float>(tk::space[4]), h = 30;
-        dl.fill({right - w, cy - h / 2, w, h}, solo ? p.warn : p.accent, tk::radiusXs);
+        dl.fill({right - w, cy - h / 2, w, h}, solo || armed ? p.warn : p.accent, tk::radiusXs);
         dl.text(right - w / 2, cy, Align::Centre, TextStyleId::Label, p.onAccent, label);
+        ix = right - w - static_cast<float>(tk::space[5]);
+    }
+    // STRIP: the touch strip's takers, left to right in the engine's order (the first has it: filled).
+    if (! model_.stripOwners.empty())
+    {
+        const float h = 24, padX = static_cast<float>(tk::space[3]), gap = static_cast<float>(tk::space[2]);
+        float total = width("STRIP");
+        for (const auto owner : model_.stripOwners)
+            total += gap + width(owner) + 2 * padX;
+        float sx = ix - total;
+        dl.text(sx, cy, Align::Left, TextStyleId::Caption, p.strip, "STRIP");
+        sx += width("STRIP");
+        bool first = true;
+        for (const auto owner : model_.stripOwners)
+        {
+            sx += gap;
+            const RectF chip{sx, cy - h / 2, width(owner) + 2 * padX, h};
+            if (first)
+                dl.fill(chip, p.strip, tk::radiusXs);
+            else
+                dl.stroke(chip, p.strip, 1, tk::radiusXs);
+            dl.text(chip.x + chip.w / 2, cy, Align::Centre, TextStyleId::Caption, first ? p.onAccent : p.strip, owner);
+            sx += chip.w;
+            first = false;
+        }
     }
 }
 

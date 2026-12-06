@@ -129,6 +129,9 @@ enum class ControlId : std::uint8_t
     LiveNudge,            // value = frames
     LiveTakeReady,        // a = track, value = the take's liveSeq: its buffer is installed in the track's slot
     LiveUnload,           // a = track: the take left the track (no more loop triggers)
+    MuteArm,              // mute latch: a = track, value = seq::kMuteArm* (kMuteArmCancelAll: every track)
+    Xfade,                // XFADER: a = mix::XfField, value
+    Xy,                   // XY FX: a = fxbank::XyField, value (Option: b = effect × 8 + option)
     Count
 };
 

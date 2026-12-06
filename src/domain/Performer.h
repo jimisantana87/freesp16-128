@@ -20,6 +20,12 @@
 //               others / unmute all, one undo step, A p.89), PATTERN + pad (clear that track's triggers, A p.23), the
 //               pattern length (SHIFT + PATTERN, SCN-011), step entry (a step key on the selected track, SEQ-040),
 //               undo / redo, SHIFT + REC (undo the last recording pass, A p.23 / p.89)
+//   mute latch  armMutes(scene, picked): while the sequencer plays, the picked tracks are armed — a muted
+//               one to unmute, the others to mute; a track armed before keeps its action — and the engine changes them
+//               at the end of the playing pass (engine/seq/ScenePatternSwitcher.h); stopped (or without an engine)
+//               they change at once (one "MUTE" undo step). Picking nothing disarms all. onEngineEvent takes the
+//               engine's MuteLatch events: the landed mutes into the model (one "MUTE" undo step), a cancel (STOP)
+//               forgets them
 //   scenes      requestPattern(scene, pattern) → the switcher's request (queued to PATTERN QUANTIZE; the current one
 //               again cancels, SCN-020/021)
 //   queries     what the lamps and the pad modes need of the model (colours, mutes, content), so the surface never
@@ -30,7 +36,6 @@
 #pragma once
 
 #include "domain/VelocityCurve.h"
-#include "core/StepMask.h"
 
 #include <cstdint>
 #include <memory>
@@ -39,6 +44,10 @@
 namespace edit
 {
 class CommandBus;
+}
+namespace engine
+{
+struct EngineEvent;
 }
 namespace engine::bridge
 {
@@ -140,9 +149,25 @@ public:
     // ---- edits (true = the document changed) ----
     bool toggleMute(int scene, int track);
     bool toggleSolo(int scene, int track);
+    // Mute latch: `picked` bit t = track t. True = something was armed, disarmed or changed.
+    bool armMutes(int scene, std::uint16_t picked);
+    std::uint16_t armedToMute() const noexcept { return armMute_; }
+    std::uint16_t armedToUnmute() const noexcept { return armUnmute_; }
+    bool muteArmed() const noexcept { return (armMute_ | armUnmute_) != 0; }
+    // The engine's MuteLatch events (true = it was one: consumed); other kinds are left alone.
+    bool onEngineEvent(const engine::EngineEvent& e);
+    // An arm was canceled (picked nothing, or STOP) since the last call: the app shows it once.
+    bool takeArmCanceled() noexcept
+    {
+        const bool c = armCanceled_;
+        armCanceled_ = false;
+        return c;
+    }
     bool muteOthers(int scene, int track); // every other track muted already: unmute all
     bool clearTriggers(int scene, int pattern, int track);
     bool setPatternLength(int scene, int pattern, int steps);
+    // TRACK LENGTH: 1–64 steps; the pattern's length (or 0) follows the pattern. domain/StepEdits.h.
+    bool setTrackLength(int scene, int pattern, int track, int steps);
     // A step key's trigger (SEQ-040): `on` gives a step without a FULL / HALF trigger one of type `entry` (1 full,
     // 2 half, 3 param; an empty cell at velocity 127); off clears a FULL / HALF trigger and keeps the step's locks (a
     // PARAM step stays one). False: nothing changed.
@@ -157,8 +182,10 @@ public:
     std::uint16_t patternContent(int scene) const noexcept; // bit p = pattern p has a trigger
     bool sceneHasContent(int scene) const noexcept;
     int patternLength(int scene, int pattern) const noexcept;
+    int trackSteps(int scene, int pattern, int track) const noexcept; // the track's TRACK LENGTH, else the pattern's
+    int trackStepAt(int scene, int pattern, int track, long long runStep) const noexcept; // Pattern::trackStep
     int stepTrig(int scene, int pattern, int track, int step) const noexcept; // 0 off, 1 full, 2 half, 3 param
-    core::StepMask lockedSteps(int scene, int pattern, int track) const noexcept; // bit s = step s holds locks
+    std::uint64_t lockedSteps(int scene, int pattern, int track) const noexcept; // bit s = step s holds locks
     int sceneColour(int scene) const noexcept; // the scene colour 0–15
     bool scaleRoot(int scene, int track, int pad) const noexcept; // SCALE pads: pad plays a root note of the track's scale
     // The pad a trigger of `track` on `step` sounds on in pad mode `mode` (the lamps' sequencer flash): PLAY / TRACK /
@@ -185,5 +212,7 @@ private:
     std::unique_ptr<model::musictime::TapTempo> tap_;
     int stripMode_ = 0, stripPos_ = 0, stripLatched_ = -1, stripApplyTo_ = -1, mainVolume_ = -1;
     bool stripHold_ = false, stripContact_ = false;
+    std::uint16_t armMute_ = 0, armUnmute_ = 0; // mute latch: armed in the engine (cleared by its MuteLatch events)
+    bool armCanceled_ = false;
 };
 } // namespace domain

@@ -56,6 +56,7 @@ struct TrackImage
     std::int8_t keyShift = 0, transpose = 0;
     std::uint8_t midiNote = 60;
     std::uint8_t outAssign = 0;
+    std::uint8_t directOut = 0; // model::DirectOut
     bool thruBypass = false;
     voice::PlaybackParams playback {};
     mod::AmpEnvParams env {};
@@ -74,6 +75,7 @@ struct SceneImage
     std::array<TrackImage, core::kTracks> tracks {};
     std::array<std::uint8_t, core::kPatterns> patternLength {};
     std::array<std::uint16_t, core::kPatterns> patternMute {}, patternSolo {};
+    std::array<std::uint16_t, core::kPatterns> patternXfadeB {}; // XFADER: the tracks in group B
     model::AssignMode assignMode = model::AssignMode::MasterPlus6;
     std::uint8_t headphoneCue = 0;
     afs::AfsConfig afs {}; // the analog filter's ACTIVE / INSERT TRACK / INSERT ORDER (the scene's or the project's)

@@ -45,13 +45,16 @@ void ChannelStrip::draw(DrawList& dl, const UiContext& ctx, const ChannelStripMo
     const float x = r.x, cx = x + kW / 2;
     const bool output = m.variant == ChannelStripModel::Variant::Output;
     const bool assigned = m.outAssign != "--" && ! m.outAssign.empty();
+    const std::uint32_t usbInk = m.usbAbsent ? p.warn : p.accent;
     if (output) // the badge runs 4 lpx into the empty SEND row
     {
-        dl.fill({x, kOutY, kW, kRowH + 4}, p.surface2, tk::radiusXs);
-        dl.text(cx, kOutY + 10, Align::Centre, TextStyleId::Caption, assigned ? p.text1 : p.text3, m.outAssign);
+        dl.fill({x, kOutY, kW, kRowH + 4}, m.usbOut ? p.accentWeak : p.surface2, tk::radiusXs);
+        dl.text(cx, kOutY + 10, Align::Centre, TextStyleId::Caption,
+                m.usbOut ? usbInk : (assigned ? p.text1 : p.text3), m.outAssign);
     }
     else
-        dl.text(cx, kOutY + 8, Align::Centre, TextStyleId::Caption, assigned ? p.text2 : p.text3, m.outAssign);
+        dl.text(cx, kOutY + 8, Align::Centre, TextStyleId::Caption,
+                m.usbOut ? usbInk : (assigned ? p.text2 : p.text3), m.outAssign);
     const bool dim = m.mute;
     if (! output && ! m.midi)
         miniBar(dl, ctx, x, kSendY + kRowH / 2, m.send01, false, m.colour, "S", dim);
@@ -83,6 +86,7 @@ void ChannelStrip::draw(DrawList& dl, const UiContext& ctx, const ChannelStripMo
     mm.markerOver = true;
     mm.topDb = kMeterTopDb;
     Meter::drawBars(dl, ctx, x + (kW - kBarsW) / 2, kMeterTop, kMeterBottom, 10, mm);
+    Meter::peakReadout(dl, ctx, cx, kReadoutY + kReadoutH / 2 - 1, kW - 12, m.mute ? -120.0f : m.holdDb, dim);
 
     const auto chip = m.hasContent ? m.colour : m.colourDim;
     const float chipR = x + kW - 4;

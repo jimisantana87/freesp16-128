@@ -4,15 +4,20 @@
 #include "app/UiRouter.h"
 #include "app/views/Areas.h"
 
+#include "deck/base/rt/RealtimeContract.h"
 #include "edit/CommandBus.h"
+#include "gui/core/TouchStripView.h"
 #include "gui/screens/arranger/ArrangerView.h"
 #include "gui/screens/bpmquantize/BpmQuantizeView.h"
 #include "gui/screens/mixer/MixerView.h"
 #include "gui/screens/scenemanager/SceneManagerView.h"
+#include "model/InputCodes.h"
 #include "model/Project.h"
 
 #include <catch_amalgamated.hpp>
 
+#include <array>
+#include <string_view>
 #include <vector>
 
 namespace
@@ -86,7 +91,7 @@ TEST_CASE("Frame area: SCENE MANAGER commands and view")
     const auto revision = v.revision;
     REQUIRE(v.scenes.size() == 16);
     CHECK(v.scenes[0].patterns[0].hasContent);
-    CHECK(v.scenes[0].patterns[0].triggers[3] == (core::StepMask::of(0) | core::StepMask::of(9)));
+    CHECK(v.scenes[0].patterns[0].triggers[3] == ((1ull << 0) | (1ull << 9)));
     CHECK_FALSE(v.scenes[1].hasContent);
 
     REQUIRE(r.cmd("scene.copy", 0));
@@ -105,7 +110,10 @@ TEST_CASE("Frame area: SCENE MANAGER commands and view")
     REQUIRE(r.cmd("track.copy", 4, 3, 1));
     REQUIRE(r.cmd("track.paste", 5, 8, 1));
     CHECK(r.p().scenes[5].patterns[0].cells[8][9].trig == model::Trig::Full);
-    REQUIRE(r.cmd("track.delete", 5, 8, 1));
+    REQUIRE(r.cmd("track.exchange", 5, 8, 1)); // TRACK SETTING swap: track 9 ↔ track 2 of scene 6
+    CHECK(r.p().scenes[5].patterns[0].cells[1][9].trig == model::Trig::Full);
+    CHECK(r.p().scenes[5].patterns[0].cells[8][9].empty());
+    REQUIRE(r.cmd("track.delete", 5, 1, 1));
     REQUIRE(r.cmd("scene.swap", 4, 6));
     REQUIRE(r.cmd("scene.delete", 6));
     CHECK_FALSE(r.cmd("scene.delete", 6)); // already the default
@@ -164,7 +172,7 @@ TEST_CASE("Frame area: MIXER, ANALOG FILTER and BPM/QUANTIZE")
 
 TEST_CASE("Frame area: ANALOG FILTER settings reach the engine's slot (scene images), DRIVE and MEASURE too")
 {
-    app::EngineHost host(2, 0, 44100.0);
+    app::EngineHost host;
     edit::CommandBus bus;
     bus.setApplyHook([&host](const edit::ChangeSet& c, const model::Project& p) { host.sync().apply(c, p); });
     app::AppContext context;
@@ -202,41 +210,66 @@ TEST_CASE("Frame area: ANALOG FILTER settings reach the engine's slot (scene ima
     CHECK(values.get("afs.latency", 0) == 0.0f); // the feed is published by process(), not by processBlock()
 }
 
-TEST_CASE("EngineHost: on a computer, AFS SEND / AFS RETURN put the analog filter loop on the interface's pairs")
+TEST_CASE("EngineHost: the analog filter loop runs while the period hands it FILTER SEND and FILTER RETURN")
 {
-    constexpr int kOut = 8, kIn = 4, kFrames = 256;
-    app::EngineHost host(kOut, kIn, 44100.0);
+    // Which device pairs carry them is the audio layer's (audio/Patches.h); the engine sees logical channels.
+    constexpr int kFrames = 256;
+    app::EngineHost host;
     host.engine().analogFilter().setConfig({.active = true, .track = -1}); // MASTER through the loop
-    std::vector<std::vector<float>> outs(kOut, std::vector<float>(kFrames)), ins(kIn, std::vector<float>(kFrames));
-    for (auto& c : ins[2]) // pair 2 = device inputs 3/4: the filter's return
-        c = 0.25f;
-    for (auto& c : ins[3])
-        c = 0.25f;
-    std::vector<float*> outPtr;
-    std::vector<const float*> inPtr;
-    for (auto& o : outs)
-        outPtr.push_back(o.data());
-    for (auto& i : ins)
-        inPtr.push_back(i.data());
-    hal::AudioIO io;
-    io.outputs = outPtr;
-    io.inputs = inPtr;
-    io.frames = kFrames;
+    std::vector<std::vector<float>> outs(engine::Engine::kOutputs, std::vector<float>(kFrames));
+    std::vector<float> ret(kFrames, 0.25f);
+    std::array<float*, engine::Engine::kOutputs> out {};
+    std::array<const float*, engine::Engine::kInputs> in {};
+    out[0] = outs[0].data();
+    out[1] = outs[1].data();
+    constexpr int fs = 2 * static_cast<int>(engine::OutPort::FilterSend);
     const auto periods = [&](int n) {
+        deck::audioio::Block b;
+        b.in = in.data();
+        b.numIn = engine::Engine::kInputs;
+        b.out = out.data();
+        b.numOut = engine::Engine::kOutputs;
+        b.frames = kFrames;
         for (int k = 0; k < n; ++k)
-            host.process(io);
+        {
+            base::rt::ScopedRealtimeThread rt;
+            host.process(b);
+        }
     };
     periods(8);
-    CHECK_FALSE(host.feed().afsLoop); // OFF / OFF: no loop, the master passes
+    CHECK_FALSE(host.feed().afsLoop); // no FILTER SEND / RETURN: no loop, the master passes
     CHECK(outs[0].back() == 0.0f);
 
-    host.setLoopPairs(4, 2); // AFS SEND 7/8 (instead of ASSIGN 7/8), AFS RETURN 3/4
+    out[fs] = outs[fs].data(); // a device plays FILTER SEND and delivers FILTER RETURN
+    out[fs + 1] = outs[fs + 1].data();
+    in[model::input::kInReturnL] = in[model::input::kInReturnR] = ret.data();
     periods(8);
     CHECK(host.feed().afsLoop);
     CHECK(host.feed().afsLooping);
     CHECK(outs[0].back() == 0.25f); // MAIN = the return
-    CHECK(outs[6].back() == 0.0f);  // the send: the (silent) master
-    host.setLoopPairs(5, 2);         // a pair the device does not have: no loop
+    CHECK(outs[fs].back() == 0.0f); // the send: the (silent) master
+    out[fs] = out[fs + 1] = nullptr; // the device went away
     periods(8);
     CHECK_FALSE(host.feed().afsLoop);
+}
+
+TEST_CASE("Frame area: the touchStrip view lists the screens that took the touch strip, in the engine's order")
+{
+    Rig r;
+    auto& values = r.router.values();
+    const auto owners = [&r] {
+        const auto& v = r.view<gui::TouchStripView>(gui::kTouchStripView);
+        return std::vector<std::string_view>(v.owners.begin(), v.owners.begin() + v.count);
+    };
+    REQUIRE(values.spec("xy.strip") != nullptr);
+    REQUIRE(values.spec("xf.strip") != nullptr);
+    CHECK(owners().empty()); // the ribbon has it
+    values.set("xy.strip", 0, 1.0f);
+    CHECK(owners() == std::vector<std::string_view> {"XY FX"});
+    values.set("xf.strip", 0, 1.0f); // XFADER first: it has the strip, XY FX waits
+    CHECK(owners() == std::vector<std::string_view> {"XFADER", "XY FX"});
+    values.set("xf.enabled", 0, 0.0f); // XFADER OFF: its STRIP takes nothing
+    CHECK(owners() == std::vector<std::string_view> {"XY FX"});
+    values.set("xy.strip", 0, 0.0f);
+    CHECK(owners().empty());
 }

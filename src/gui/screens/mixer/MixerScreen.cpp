@@ -1,9 +1,9 @@
 // MIXER (07-ui-design/screens/mixer.md; UI-270…274, UID-550…563; v1 ui/screens/mixer/MixerScreen.cpp). Template
 // rail+content+meters2, context bar menu (MIXER selected): 16 ChannelStrips at 168 + 62·(n−1), the compact SEND /
 // MASTER pair at x 1168 (Meter::drawBusPair: bars only) and the 144-wide rail ANALOG FILTER SETTING (OptionSelector
-// look) · FX SETTING (a card over rail slots 2–3: MODE and TYPE zones) · OUTPUT SETTING. The rail is the shell's
-// (RailOwner): the FX SETTING card is two rail items with their own rects, drawn by this body as one card; the
-// selectors run this screen's popups. The rotary walks the rail, then past its end the strips (railFocusEnter);
+// look) · FX SETTING (a card over rail slots 2–3: MODE and TYPE zones) · XFADER over a shorter OUTPUT
+// SETTING (the last slot, shared). The rail is the shell's (RailOwner): the FX SETTING card is two rail items with
+// their own rects, drawn by this body as one card (the last slot's two, too); the selectors run this screen's popups. The rotary walks the rail, then past its end the strips (railFocusEnter);
 // turning back from strip 1 returns to the rail's last item. Strip columns 1–3 (VOLUME, PAN, SEND AMOUNT) follow
 // the selected track, 4–6 (HEADPHONES, SEND, MASTER) are global (separator before column 4). MUTE/SOLO toggle per
 // strip; a drag on a strip's meter moves its fader (UID-561, UI-209).
@@ -15,6 +15,7 @@
 #include "gui/core/Layout.h"
 #include "gui/core/Owners.h"
 #include "gui/core/Touch.h"
+#include "gui/popups/OutputButton.h"
 #include "gui/screens/Screens.h"
 #include "gui/screens/TrackInfo.h"
 #include "gui/screens/mixer/Afs.h"
@@ -43,6 +44,10 @@ constexpr int kTracks = core::kTracks;
 constexpr float kRailW = L::railNarrowW;
 constexpr RectF kFxCard {16, L::railItem(1).y, kRailW, L::railItem(2).y + L::railItemH - L::railItem(1).y};
 constexpr RectF kFxMode {16, kFxCard.y + 26, kRailW, 72}, kFxType {16, kFxCard.y + 102, kRailW, kFxCard.h - 102};
+// XFADER and OUTPUT SETTING share the last rail slot, half each.
+constexpr RectF kLastSlot = L::railItem(3);
+constexpr RectF kXfaderItem {16, kLastSlot.y, kRailW, L::floor4((kLastSlot.h - 8) / 2)};
+constexpr RectF kOutputItem {16, kXfaderItem.y + kXfaderItem.h + 8, kRailW, kLastSlot.h - kXfaderItem.h - 8};
 constexpr std::string_view kFxModes[] = {"BOTH", "SEND", "MASTER"};
 constexpr std::string_view kAnalogValues[] = {"MASTER",   "TRACK 1",  "TRACK 2",  "TRACK 3",  "TRACK 4",  "TRACK 5",
                                               "TRACK 6",  "TRACK 7",  "TRACK 8",  "TRACK 9",  "TRACK 10", "TRACK 11",
@@ -58,10 +63,11 @@ enum Zone : int
     AnalogFilter = 0,
     FxMode,
     FxType,
+    Xfader,
     OutputSetting,
     Strips
 };
-constexpr int kRailAnalog = 0, kRailMode = 1, kRailType = 2, kRailOutput = 3;
+constexpr int kRailAnalog = 0, kRailMode = 1, kRailType = 2, kRailXfader = 3, kRailOutput = 4;
 constexpr int kBusSend = 0, kBusMaster = 1; // the "mixer.busPage" command's slot
 
 class MixerBody final : public Widget, public RailOwner
@@ -96,15 +102,17 @@ public:
         auto out = trackLabel(h, "track.output", t, buf, sizeof buf); // the short form (`3-4`) on the strip
         if (out.substr(0, 3) == "OUT")
             out.remove_prefix(3);
+        // USB OUT instead (one or the other): `USB3-4` in the accent, warn while the interface does not play it.
+        if (const int usb = static_cast<int>(std::lround(trackParam(h, "track.directOut", t))); usb != 0)
+        {
+            out = popups::usbOutputShort(usb, buf, sizeof buf);
+            m.usbOut = true;
+            m.usbAbsent = ! popups::usbOutputPresent(h.viewAs<popups::InputSourcesView>(popups::kInputSourcesView), usb);
+        }
         outText_[static_cast<std::size_t>((t - 1) & (kTracks - 1))].set(out);
         const auto shown = outText_[static_cast<std::size_t>((t - 1) & (kTracks - 1))].view();
         m.outAssign = shown.empty() ? std::string_view("--") : shown;
-        const auto& lv = h.feeds().track(t);
-        for (int ch = 0; ch < 2; ++ch)
-        {
-            m.levelDb[ch] = lv.db[ch];
-            m.peakDb[ch] = lv.peakDb[ch];
-        }
+        m.setLevel(h.feeds().track(t));
         return m;
     }
 
@@ -126,10 +134,10 @@ public:
         if (host_ == nullptr)
             return false;
         const auto& f = host_->feeds();
-        if (f.master().db[0] > -120.0f || f.send().db[0] > -120.0f)
+        if (Meter::moving(f.master()) || Meter::moving(f.send()))
             return true;
         for (int t = 1; t <= kTracks; ++t)
-            if (f.track(t).db[0] > -120.0f || f.track(t).db[1] > -120.0f)
+            if (Meter::moving(f.track(t)))
                 return true;
         return false;
     }
@@ -183,6 +191,10 @@ public:
             r = kFxMode;
         else if (index == kRailType)
             r = kFxType;
+        else if (index == kRailXfader)
+            r = kXfaderItem;
+        else if (index == kRailOutput)
+            r = kOutputItem;
         else
             return false;
         return true;
@@ -193,6 +205,13 @@ public:
         if (index == kRailAnalog)
         {
             drawAnalog(dl, ctx, st);
+            return true;
+        }
+        if (index == kRailXfader || index == kRailOutput) // the last slot, shared (the shell's compact slots differ)
+        {
+            Button::draw(dl, ctx, index == kRailXfader ? kXfaderItem : kOutputItem,
+                         {index == kRailXfader ? std::string_view("XFADER") : std::string_view("OUTPUT SETTING"),
+                          ButtonStyle::Plain, st.disabled, st.pressed, st.focused});
             return true;
         }
         if (index != kRailMode && index != kRailType)
@@ -226,6 +245,8 @@ private:
             return FxMode;
         case kRailType:
             return FxType;
+        case kRailXfader:
+            return Xfader;
         case kRailOutput:
             return OutputSetting;
         default:
@@ -332,7 +353,7 @@ private:
         return m;
     }
 
-    // Focus order (the shell's rail, then the strips): ANALOG FILTER → MODE → TYPE → OUTPUT SETTING → strips 1 … 16.
+    // Focus order (the shell's rail, then the strips): ANALOG FILTER → MODE → TYPE → XFADER → OUTPUT SETTING → strips 1 … 16.
     void activate(int zone)
     {
         switch (zone)
@@ -357,6 +378,9 @@ private:
         }
         case FxType:
             openBusPage(kBusSend);
+            break;
+        case Xfader:
+            host_->open("xfader");
             break;
         case OutputSetting:
             host_->open("mixer.output");
@@ -468,6 +492,7 @@ constexpr StripSpec kMixerStrip {"TRACK {track}",
 constexpr RailItemSpec kMixerRail[] = {{RailItemSpec::Kind::Option, "ANALOG FILTER SETTING"},
                                        {RailItemSpec::Kind::Option, "FX MODE"},
                                        {RailItemSpec::Kind::Button, "FX TYPE"},
+                                       {RailItemSpec::Kind::Button, "XFADER", "xfader"},
                                        {RailItemSpec::Kind::Button, "OUTPUT SETTING", "mixer.output"}};
 } // namespace
 

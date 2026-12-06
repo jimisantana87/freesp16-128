@@ -169,7 +169,7 @@ void InputRouter::route(const hal::ControlEvent& e, double nowMs)
         return;
     }
     const std::uint32_t cap = shell_.captures();
-    if (press)
+    if (press && ! (sp16::isPad(c) && pads_.latching())) // the mute latch picks pads: no MUTE + pad solo chord
     {
         ChordContext ctx;
         ctx.held = static_cast<std::uint8_t>((shift_ ? kHeldShift : 0) | (steps_.patternHeld() ? kHeldPattern : 0) |
@@ -181,6 +181,8 @@ void InputRouter::route(const hal::ControlEvent& e, double nowMs)
     }
     if (sp16::isPad(c))
     {
+        if (press || release) // length mode: a pad held picks the track whose length the keys set (TRACK LENGTH)
+            steps_.pad(sp16::indexOf(c) - 1, press);
         if ((cap & kCapturePads) != 0)
         {
             shell_.forward(e, nowMs);
@@ -205,7 +207,7 @@ void InputRouter::route(const hal::ControlEvent& e, double nowMs)
         if ((cap & kCaptureBars) != 0 && ! keyMode)
             shell_.forward(e, nowMs);
         else if (press)
-            steps_.barKey(barOf(c), shift_);
+            steps_.barKey(barOf(c));
         return;
     }
     switch (c)

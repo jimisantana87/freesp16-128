@@ -45,18 +45,24 @@ inline constexpr float indicatorsRight = canvasW - pad, indicatorPitch = 48;
 inline constexpr float ctlY = contextY + tk::space[3], ctlH = 72;
 inline constexpr RectF slotA{16, ctlY, 96, ctlH};
 inline constexpr RectF slotB{120, ctlY, 256, ctlH}; // BPM 120–248 · QUANTIZE 248–376
-inline constexpr RectF slotC{384, ctlY, 256, ctlH}; // SCENE 384–512 · PATTERN 512–640
-inline constexpr RectF slotD{648, ctlY, 160, ctlH}; // BAR:BEAT:STEP readout (text at x 656)
-inline constexpr RectF slotE{824, ctlY, 440, ctlH};
-inline constexpr float menuButtonW = 104, menuPitch = menuButtonW + gap; // 824, 936, 1048, 1160
+// SCENE / PATTERN 96 wide each (their two digits never needed 128), so the menu's five buttons get 96.
+inline constexpr RectF slotC{384, ctlY, 192, ctlH}; // SCENE 384–480 · PATTERN 480–576
+inline constexpr RectF slotD{584, ctlY, 160, ctlH}; // BAR:BEAT:STEP readout (text at x 592)
+inline constexpr RectF slotE{752, ctlY, 512, ctlH};
+// Menu: TRACKS, MIXER, XY FX, ARRANGER, UTILITY — five 96-wide buttons on 8 lpx gaps filling slot E:
+// 752, 856, 960, 1064, 1168.
+inline constexpr int menuCount = 5;
+inline constexpr float menuButtonW = 96, menuPitch = menuButtonW + gap;
+inline constexpr float menuX0 = slotE.x + slotE.w - menuCount * menuButtonW - (menuCount - 1) * gap;
 inline constexpr RectF menuButton(int i) noexcept
 {
-    return {slotE.x + menuPitch * static_cast<float>(i), ctlY, menuButtonW, ctlH};
+    return {menuX0 + menuPitch * static_cast<float>(i), ctlY, menuButtonW, ctlH};
 }
 inline constexpr float pairW = 216; // TRACK TYPE + BYPASS
-inline constexpr RectF trackTypeBox{slotE.x, ctlY, pairW, ctlH};
-inline constexpr RectF bypassBox{slotE.x + pairW + gap, ctlY, pairW, ctlH};
-inline constexpr float readoutX = 656, captionY = 72, valueY = 104; // context items: caption y+20, value y+52
+inline constexpr float pairX = slotE.x + slotE.w - 2 * pairW - gap; // 824: right-aligned in slot E as before
+inline constexpr RectF trackTypeBox{pairX, ctlY, pairW, ctlH};
+inline constexpr RectF bypassBox{pairX + pairW + gap, ctlY, pairW, ctlH};
+inline constexpr float readoutX = 592, captionY = 72, valueY = 104; // context items: caption y+20, value y+52
 
 // Body templates (03-layout-grid.md "Body layouts"). Empty rects (w = 0) mean the template has no such column.
 struct BodyRects
@@ -119,15 +125,24 @@ constexpr bool onGrid(const RectF& r) noexcept
 }
 
 // Rail: four 192 × 108 items at y 152, 276, 400, 524 filling the content height (16 gaps); compact rail: five
-// 192 × 84 items at y 152 … 536 (12 gaps). Both follow contentH (the knob strip's height).
+// 192 × 84 items at y 152 … 536 (12 gaps); dense rail: six 192 × 72 items at y 152 … 552 (8 gaps). All follow
+// contentH (the knob strip's height).
 // A template's rail may be narrower (RailContentMeters2: railNarrowW); w is the template's rail width.
-inline constexpr std::size_t railMax = 4, railCompactMax = 5;
+inline constexpr std::size_t railMax = 4, railCompactMax = 5, railDenseMax = 6;
 inline constexpr float railW = tk::sizeRail, railItemH = (contentH - 3 * pad) / 4,
-                       railCompactH = floor4((contentH - 4 * tk::space[3]) / 5);
+                       railCompactH = floor4((contentH - 4 * tk::space[3]) / 5),
+                       railDenseH = floor4((contentH - 5 * tk::space[2]) / 6);
 constexpr RectF railItem(int i, bool compact = false, float w = railW) noexcept
 {
     return compact ? RectF{16, contentTop + (railCompactH + tk::space[3]) * static_cast<float>(i), w, railCompactH}
                    : RectF{16, contentTop + (railItemH + pad) * static_cast<float>(i), w, railItemH};
+}
+// Item i of a rail of `count` items: the normal, compact or dense rail.
+constexpr RectF railItemOf(int i, std::size_t count, float w = railW) noexcept
+{
+    if (count > railCompactMax)
+        return {16, contentTop + (railDenseH + tk::space[2]) * static_cast<float>(i), w, railDenseH};
+    return railItem(i, count > railMax, w);
 }
 
 // Knob strip (UID-120): tab x 0–248 at y 648–672; columns x = 16 + 208·(n−1) over the 96 lpx band below the tab
@@ -138,6 +153,9 @@ inline constexpr float columnX0 = pad, columnW = 208;
 inline constexpr float columnTop = stripY + tabH, columnH = stripH - tabH;
 inline constexpr float columnCaptionY = columnTop + 12, columnValueY = columnTop + 44, columnTrackY = columnTop + 73,
                        columnSubY = columnTop + 86;
+// A column with a sub-readout: the track right under the value and the sub-readout under it, so the line
+// stays clear of the strip's bottom edge (the 120 lpx strip of 0.2.1).
+inline constexpr float columnTrackTightY = columnValueY + 22, columnSubTightY = columnTrackTightY + 14;
 inline constexpr float columnUnderlineY = columnValueY + 16, separatorY0 = columnTop + 4, separatorY1 = columnTop + 92;
 inline constexpr float columnLockY = columnTop + 2, columnLockH = columnH - 4; // the locked column's outline
 static_assert(columnSubY + tk::caption.line / 2 <= canvasH, "the sub-readout line fits in the strip");

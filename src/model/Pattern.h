@@ -1,4 +1,4 @@
-// Patterns, step cells and step locks (plan §4.1). A pattern always holds 16 tracks × 128 cells; `length` only limits
+// Patterns, step cells and step locks (plan §4.1). A pattern always holds 16 tracks × 64 cells; `length` only limits
 // playback. Locks are sparse, one record per locked (step, track, slot), kept sorted.
 #pragma once
 
@@ -13,7 +13,7 @@
 
 namespace model
 {
-struct StepCell // 4 bytes: 16 × 128 cells × 16 patterns × 16 scenes = 2 MB a project
+struct StepCell // 4 bytes: 16 × 64 cells × 16 patterns × 16 scenes = 1 MB a project
 {
     Trig trig = Trig::Off;
     std::uint8_t velocity = 127; // 1–127
@@ -42,12 +42,28 @@ using TrackSteps = std::array<StepCell, core::kStepsPerPattern>;
 
 struct Pattern
 {
-    int length = 16; // 4–128 (A p.83: 4–64 on the stock); stock files hold 1–64
+    int length = 16; // 4–64 (A p.83); files may hold 1–64
     std::array<bool, core::kTracks> trackMutes {}, trackSolos {};
+    // TRACK LENGTH: per track 1–64 steps, 0 = the pattern's length. A track with its own length runs free across the
+    // pattern's passes (trackStep); a pattern change starts every track again (the pattern is the master clock).
+    std::array<int, core::kTracks> trackLength {};
     std::array<TrackSteps, core::kTracks> cells {}; // cells[track][step] (track-major, as the stock StepData)
     std::vector<StepLock> locks {};                 // sorted by (step, track, slot), no duplicates
+    // XFADER: the tracks in the crossfader's group B (the others are in A); a pattern never set: 9–16 in B.
+    std::array<bool, core::kTracks> xfadeB {false, false, false, false, false, false, false, false,
+                                            true,  true,  true,  true,  true,  true,  true,  true};
     Unknown unknown {};
     friend bool operator== (const Pattern&, const Pattern&) = default;
+
+    // Track t's steps: its TRACK LENGTH, else the pattern's length (1–64).
+    int trackSteps(int t) const noexcept;
+    // The track's step at run step g (pass × length + step from the run's start): a track with its own length runs
+    // free across the passes (g mod its length), the others play the pattern's step (g mod the pattern's length).
+    int trackStep(int t, long long g) const noexcept
+    {
+        const long long n = trackSteps(t);
+        return static_cast<int>((g % n + n) % n);
+    }
 
     const StepLock* lock(int step, int track, LockSlot slot) const noexcept;
     void setLock(StepLock lock);

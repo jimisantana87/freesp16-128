@@ -6,6 +6,10 @@
 // chips. Left of the indicators, while the pads are in MUTE mode, a MUTE badge (accent, the MIXER's MUTE colour)
 // followed by the tracks' MUTE MODE ("STOP SOUND", "STOP STEPS" or the split "SOUND 12 · STEPS 4"); while the MUTE key
 // is held, a SOLO badge (warn, the MIXER's SOLO colour).
+// The mute latch: MUTE LATCH (accent) while its MUTE + TRACK gesture is open, MUTES ARMED (warn) until the
+// armed tracks change.
+// Left of those, while a screen has taken the touch strip (gui/core/TouchStripView.h): STRIP and a chip per taker in
+// the `strip` colour, the one that has it filled, the others (assigned, waiting for it) outlined.
 #pragma once
 
 #include "gui/core/UiState.h"
@@ -28,6 +32,7 @@ struct StatusRowModel
     bool dspHigh = false;   // drawn in `warn` (a high load, or an xrun in the last second)
     UiState::PadMuteView padMute = UiState::PadMuteView::None;
     std::string_view muteMode{}; // the MUTE badge's detail (the tracks' MUTE MODE), empty = none
+    std::span<const std::string_view> stripOwners{}; // the touch strip's takers, the first has it; empty = the ribbon
 };
 
 class StatusRow final : public Widget

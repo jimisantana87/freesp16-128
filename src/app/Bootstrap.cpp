@@ -4,7 +4,7 @@
 #include "app/DevConsole.h"
 #include "app/Document.h"
 #include "app/EngineHost.h"
-#include "app/ExtAudioHost.h"
+#include "app/AudioHost.h"
 #include "app/GuiHost.h"
 #include "app/MidiHost.h"
 #include "app/PluginHost.h"
@@ -13,14 +13,13 @@
 #include "app/SampleVolumes.h"
 #include "app/Settings.h"
 #include "app/StripLive.h"
+#include "app/ThermalWatch.h"
 #include "app/UtilitySync.h"
-#include "audio/bridge/MasterRateConverter.h"
+#include "app/units/Unit.h"
 #include "deck/base/Log.h"
 #include "deck/base/simd/F32x4.h"
-#include "deck/boards/sp16/Board.h"
 #include "deck/boards/sp16/Controls.h"
 #include "deck/bootmenu/StandbyHandoff.h"
-#include "deck/hal/TestTone.h"
 #include "deck/os/Cpu.h"
 #include "deck/os/Os.h"
 #include "deck/os/Process.h"
@@ -33,6 +32,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
+#include <utility>
 
 namespace app
 {
@@ -42,6 +42,25 @@ using deck::runtime::LoopOptions;
 
 namespace
 {
+// test_tone=<Hz>: a sine on MAIN L/R at −12 dBFS instead of the engine (a quick output check).
+class ToneClient final : public deck::audioio::Client
+{
+public:
+    explicit ToneClient(double hz) noexcept : hz_(hz) {}
+    void prepare(double rate, int) override { step_ = 2.0 * 3.14159265358979 * hz_ / (rate > 0.0 ? rate : 44100.0); }
+    void process(const deck::audioio::Block& b) noexcept override
+    {
+        for (int l = 0; l < b.numOut; ++l)
+            if (float* o = b.out[l])
+                for (int i = 0; i < b.frames; ++i)
+                    o[i] = l < 2 ? 0.25f * static_cast<float>(std::sin(phase_ + step_ * i)) : 0.0f;
+        phase_ = std::fmod(phase_ + step_ * b.frames, 2.0 * 3.14159265358979);
+    }
+
+private:
+    double hz_, step_ = 0.0, phase_ = 0.0;
+};
+
 base::LogLevel levelFrom(const std::string& name)
 {
     if (name == "debug")
@@ -175,17 +194,22 @@ int run(hal::PlatformSettings settings)
     request.rate = getNumber(settings, "audio_rate", 44100.0);
     request.periodFrames = static_cast<int>(getNumber(settings, "audio_period", 256));
     request.periods = static_cast<int>(getNumber(settings, "audio_periods", 3));
-    // Inputs: on the unit (a board with LINE IN) all of them (LINE IN, the filter's return); on a desktop (a
-    // microphone) only when asked for.
-    const bool boardInputs = sp16::has(platform.board(), sp16::InputPort::LineIn) && platform.board().analogLoop;
+    // The unit (app/units: the SP-16 or the DJS-1000) the platform runs on.
+    const Unit& unit = unitOf(platform.board());
+    DECK_LOG_INFO("app", "unit: %.*s", static_cast<int>(unit.name().size()), unit.name().data());
+    // Inputs: on a unit all of its codecs' (LINE IN, the SP-16's filter return); on a desktop (a microphone) only when
+    // asked for.
+    const bool boardInputs = unit.boardInputs(platform.board());
     // On a computer the analog filter's return (UTILITY AFS RETURN with AFS SEND, both set) needs them too.
     const bool loopInputs = utility.get("audio.in.afsReturn", 0) > 0.5f && utility.get("audio.out.afsSend", 0) > 0.5f;
     request.inputChannels = static_cast<int>(getNumber(settings, "audio_inputs", boardInputs || loopInputs ? -1 : 0));
     request.outputChannels = static_cast<int>(getNumber(settings, "audio_outputs", -1));
-    // The device callback: the engine, or a sine for a quick output check (test_tone=<Hz>).
+    // The audio client: the engine, or a sine on MAIN for a quick output check (test_tone=<Hz>).
     const double toneHz = getNumber(settings, "test_tone", 0.0);
-    hal::TestTone tone(toneHz);
-    std::unique_ptr<hal::AudioDevice> audio;
+    ToneClient tone(toneHz);
+    // The audio devices (app/AudioHost on deck::audioio): the master the request names, the external interface.
+    auto audioHost = std::make_unique<AudioHost>(platform.audio(), utility);
+    hal::AudioDevice* audio = nullptr; // the master device while it runs
     // The samples (declared before the engine: the pool outlives the engine's references). $Bundle follows the
     // document, which exists only further down.
     std::unique_ptr<Document> document;
@@ -193,33 +217,25 @@ int run(hal::PlatformSettings settings)
                        [&document] { return document ? document->bundle() : std::filesystem::path{}; });
     // The CLAP libraries (app/PluginHost) outlive the engine: its queues may still hold plug-ins to release.
     plugin::clap::DsoRegistry clapLibraries;
-    std::unique_ptr<EngineHost> engine;
-    hal::AudioFormat format;
-    if (auto opened = platform.audio().open(request))
+    // A master off 44.1 kHz (a 48 kHz-only card, a JACK server at 48/96 kHz) gets the fixed-ratio converter in front of
+    // the engine (plan §8.6), which runs at 44.1 kHz as everywhere. Without a device the engine still runs the model
+    // (the GUI's state), only not the sound.
+    bool audioOpen = true;
+    if (auto opened = audioHost->open(request); ! opened)
     {
-        audio = std::move(opened.value());
-        format = audio->format();
-    }
-    else
+        audioOpen = false;
         DECK_LOG_ERROR("audio", "%s: %s (%s) — running without sound", request.id.c_str(),
                       opened.error().message.c_str(), opened.error().detail.c_str());
-    // A master off 44.1 kHz (a 48 kHz-only card, a JACK server at 48/96 kHz) gets the fixed-ratio converter in front of
-    // the engine (plan §8.6), which then runs at 44.1 kHz as everywhere.
-    std::unique_ptr<audio::MasterRateConverter> converter;
-    const bool convert = audio && audio::MasterRateConverter::needed(format.rate);
-    // Without a device the engine still runs the model (the GUI's state), only not the sound.
-    // The unit's own codecs (a device with the analog filter loop) carry PHONES, FILTER SEND and the return too.
-    const auto channelMap =
-        audio && audio->analogLoop() != nullptr ? EngineHost::ChannelMap::UnitCodecs : EngineHost::ChannelMap::Desktop;
-    engine =
-        std::make_unique<EngineHost>(audio ? format.outputChannels : 2, audio ? format.inputChannels : 0,
-                                     convert ? core::kEngineRate : (audio ? format.rate : request.rate), channelMap);
-    if (convert)
-    {
-        converter = std::make_unique<audio::MasterRateConverter>(*engine);
-        DECK_LOG_INFO("audio", "the device runs at %.0f Hz: fixed-ratio converter to the %.0f Hz engine", format.rate,
-                     core::kEngineRate);
     }
+    // The units (the SP-16 platform) hold only the effects in use and let silent effects sleep.
+    EngineHost::Options engineOptions;
+    engineOptions.lean = platform.id() == "sp16";
+    auto engine = std::make_unique<EngineHost>(engineOptions);
+    // The engine's fork-join helper renders part of the tracks on the core the map gives it (the unit's core 3).
+    // dsp_threads=0|1; by default 1 where the map pins the dsp role to a core of its own.
+    if (getNumber(settings, "dsp_threads", map[base::threads::Role::Dsp].cores != 0 ? 1.0 : 0.0) >= 1.0 &&
+        engine->startHelper(map))
+        DECK_LOG_INFO("audio", "dsp helper: on");
     samples.attach(*engine);
     // BROWSE's INTERNAL and USB sample folders (the unit's stock disk, sticks), before the resumed project loads its
     // samples; the frame below follows plugged / pulled volumes.
@@ -260,24 +276,21 @@ int run(hal::PlatformSettings settings)
     if (engine->sync().stats().scenes == 0) // start() opened nothing through the bus: install the project as it is
         engine->sync().installProject(bus.project());
 
-    if (audio)
+    if (audioOpen)
     {
-        hal::AudioCallback& callback = toneHz > 0  ? static_cast<hal::AudioCallback&>(tone)
-                                       : converter ? static_cast<hal::AudioCallback&>(*converter)
-                                                   : *engine;
-        if (auto started = audio->start(callback))
+        deck::audioio::Client& client = toneHz > 0 ? static_cast<deck::audioio::Client&>(tone) : *engine;
+        if (auto started = audioHost->start(client))
         {
+            audio = audioHost->masterDevice();
+            const auto& format = audio->format();
             DECK_LOG_INFO("audio", "%s: %.0f Hz, %d frames x %d, in %d out %d", audio->info().name.c_str(), format.rate,
                          format.periodFrames, format.periods, format.inputChannels, format.outputChannels);
             // The frames from a rendered frame to the speaker: the playhead and a pad hit's recorded step use it.
             engine->setOutputLatency(static_cast<int>(audio->stats().outputLatencyFrames));
         }
         else
-        {
             DECK_LOG_ERROR("audio", "%s: %s (%s)", request.id.c_str(), started.error().message.c_str(),
                           started.error().detail.c_str());
-            audio.reset();
-        }
     }
 
     crashContext = "running";
@@ -288,21 +301,9 @@ int run(hal::PlatformSettings settings)
 
     utility.attachProject(&bus);
     UtilitySync utilitySync(engine->bridge(), utility, &bus); // the strip's USER sets, metronome volume, …
-    // The external audio interface as a secondary of the master device (only with a master).
-    std::unique_ptr<ExtAudioHost> extAudio;
-    if (audio)
-    {
-        audio::MasterInfo master;
-        master.rate = format.rate;
-        master.period = format.periodFrames;
-        if (converter) // the bridges run inside the engine's callback: the engine's rate, ~ the period in its frames
-        {
-            master.rate = core::kEngineRate;
-            master.period = static_cast<int>(std::lround(format.periodFrames * core::kEngineRate / format.rate));
-        }
-        extAudio = std::make_unique<ExtAudioHost>(platform.audio(), *engine, utility, &bus, master, audio->info().id);
-        extAudio->describeMaster({audio->info().id, audio->info().name, format, audio->analogLoop() != nullptr});
-    }
+    // The external audio interface follows the project's inputs (only with a master).
+    AudioHost* extAudio = audio != nullptr ? audioHost.get() : nullptr;
+    audioHost->setProject(&bus);
     // MIDI ports and PRO DJ LINK (midi=0: none).
     std::unique_ptr<MidiHost> midi;
     if (get(settings, "midi", "1") != "0")
@@ -321,6 +322,7 @@ int run(hal::PlatformSettings settings)
     {
         PluginHost::Options o;
         o.scan.probeExe = base::os::executablePath(); // Main.cpp answers the probe flag
+        o.scan.workDir = paths.temp;                  // the probes' result files: the platform's temp, not /tmp
         // <shared>/Plugins first (named after no app: on the unit the stick's root under the boot menu, else
         // /root/data; the desktop's data folder), then the CLAP paths. User presets: <shared>/Presets/Plugins (the
         // same standard, created when the first one is saved).
@@ -335,13 +337,13 @@ int run(hal::PlatformSettings settings)
         }
         if (! settingsFile.empty())
             o.scan.cacheFile = (settingsFile.parent_path() / "plugin-scan.cache").string();
+        if (document) // the states the session writes, beside the document's autosave and resume state
+            o.sessionFolder = (document->systemDir() / "plugin-session").string();
         plugins = std::make_unique<PluginHost>(
             clapLibraries, engine->bridge(), engine->engine().sampleRate(), bus,
             [&document] { return document ? document->bundle() : std::filesystem::path{}; }, std::move(o));
-        if (document) // a user SAVE writes the live plug-in states first (not up to the autosave interval later)
-            document->setBeforeSave(
-                [&plugins](const std::filesystem::path& bundle) // a state not written fails the SAVE, saying why
-                { return plugins ? plugins->saveFor(bundle) : base::Result<void>{}; });
+        if (document) // a user SAVE writes the live plug-in states first, then the bundle gets the ones it names
+            plugins->attach(*document);
     }
 
     // The GUI (gui=0: none, the loop's plain frame).
@@ -375,7 +377,7 @@ int run(hal::PlatformSettings settings)
         context.platform = &platform;
         context.settings = &utility;
         context.midi = midi.get();
-        context.extAudio = extAudio.get();
+        context.audio = extAudio;
         context.controllers = &controllers;
         context.keys = keys;
         context.strip = &strip;
@@ -408,12 +410,14 @@ int run(hal::PlatformSettings settings)
     // a standby) asks for the standby, which the frame hook runs. Elsewhere Control::Power goes to the GUI like any key
     // (nothing binds it).
     const bool powerKey = platform.caps().standby;
+    bool standbyByKey = false; // the request came from the POWER key (not AUTO STANDBY)
     loop.setControlHook(
-        [&gui, &strip, &standby, powerKey](const hal::ControlEvent& e)
+        [&gui, &strip, &standby, &standbyByKey, powerKey](const hal::ControlEvent& e)
         {
             if (powerKey && e.control == sp16::Control::Power && e.kind == hal::ControlEvent::Kind::Press)
             {
                 DECK_LOG_INFO("app", "POWER key: saving, then standby");
+                standbyByKey = true;
                 standby.request();
                 return;
             }
@@ -455,7 +459,15 @@ int run(hal::PlatformSettings settings)
                     return out;
                 });
     console.add("midi", "the MIDI ports",
-                [&](std::string_view) { return midi ? midi->describe() : describeMidi(platform); });
+                [&](std::string_view)
+                {
+                    auto report = midi ? midi->describe() : describeMidi(platform);
+                    const auto feed = engine->feed();
+                    char sync[80];
+                    std::snprintf(sync, sizeof sync, "External sync: %.2f bpm, %s\n", static_cast<double>(feed.syncBpm),
+                                  feed.syncLost ? "lost" : "available");
+                    return report + sync;
+                });
     console.add("doc", "the open project",
                 [&](std::string_view) { return document ? document->describe() : std::string("no document\n"); });
     console.add("save", "save the project",
@@ -482,6 +494,25 @@ int run(hal::PlatformSettings settings)
                         static_cast<unsigned long long>(st.patterns), static_cast<unsigned long long>(st.failed));
                     return std::string(text);
                 });
+    console.add("play", "start the transport",
+                [&](std::string_view)
+                {
+                    return engine->bridge().transport(engine::TransportCmd::Play) ? std::string("ok\n")
+                                                                                  : std::string("engine queue full\n");
+                });
+    console.add("link-phase", "the transport position and the received Pro DJ Link grid",
+                [&](std::string_view)
+                {
+                    const auto feed = engine->feed();
+                    const auto grid = engine->engine().midi().hub().grid();
+                    if (! grid.valid || feed.renderHeardNs == 0)
+                        return std::string("Link phase unavailable\n");
+                    char line[160];
+                    std::snprintf(line, sizeof line, "Link phase: %d %.6f %.6f\n", feed.playing ? 1 : 0, feed.ppq,
+                                  grid.beatInBar - 1 +
+                                      static_cast<double>(feed.renderHeardNs - grid.beatNs) * grid.bpm / 6.0e10);
+                    return std::string(line);
+                });
     console.add("shot", "shot <file.ppm>: write the last GUI frame",
                 [&](std::string_view file)
                 {
@@ -504,6 +535,8 @@ int run(hal::PlatformSettings settings)
     // the resume state (Document::prepareStandby), the preferences.
     const auto saveForStandby = [&]() -> base::Result<void>
     {
+        if (document)
+            document->waitForSave(); // a SAVE in flight first (its result, then the standby's own writes)
         if (plugins)
             plugins->save(true);
         if (document)
@@ -513,7 +546,13 @@ int run(hal::PlatformSettings settings)
             return base::Result<void>::failure("Could not write the preferences", settingsFile.string());
         return {};
     };
+    // A standby the POWER key asked for, refused because a write failed (a stick the kernel made read-only after a
+    // FAT error, a full or failing stick): the screen asks whether to switch off anyway, without those writes. Nothing
+    // more could be written, and the boot menu still releases and unmounts the stick before the power goes; without
+    // it, pulling the plug was the only way out, which damages the stick further.
+    bool standbyWithoutWrites = false; // SWITCH OFF chosen: the next request skips the writes
     bool idleInhibited = false; // the screensaver is held off while the transport runs (plan §13.2 Power)
+    ThermalWatch thermal;
     loop.setFrameHook(
         [&]
         {
@@ -527,16 +566,42 @@ int run(hal::PlatformSettings settings)
             if (document)
                 document->frame(static_cast<double>(base::os::monotonicNs()) / 1e6, false);
             const double nowMs = static_cast<double>(base::os::monotonicNs()) / 1e6;
+            if (auto hot = thermal.poll(nowMs, [&platform] { return platform.sensors().socTemperatureC(); }); hot && gui)
+                gui->shell().showToast(*hot);
             // A standby: saved and checked, then quit for the boot menu; refused, the unit stays on and says why.
             if (standby.takeRequest())
             {
-                if (const auto r = standby.prepare(saveForStandby); r)
+                const bool byKey = std::exchange(standbyByKey, false);
+                const bool force = std::exchange(standbyWithoutWrites, false);
+                if (const auto r = standby.prepare(force ? StandbyHandoff::Persist {} : saveForStandby); r)
+                {
+                    if (force)
+                        DECK_LOG_WARN("app", "standby without saving: chosen after a failed write");
                     loop.quit();
+                }
                 else
                 {
                     DECK_LOG_WARN("app", "standby cancelled: %s (%s)", r.error().message.c_str(),
                                  r.error().detail.c_str());
-                    if (gui)
+                    if (gui && byKey && ! force && standby.offered())
+                    {
+                        gui::MessageRequest m;
+                        m.icon = gui::glyph::Kind::Caution;
+                        m.title = "POWER";
+                        m.lines = {"Could not save before switching off:", r.error().message,
+                                   "Switch off anyway? Unsaved changes will be lost."};
+                        m.buttons = {{"CANCEL", gui::ButtonStyle::Plain}, {"SWITCH OFF", gui::ButtonStyle::Destructive}};
+                        m.defaultButton = 0; // the safe one
+                        m.onResult = [&standby, &standbyWithoutWrites](int button)
+                        {
+                            if (button != 1)
+                                return;
+                            standbyWithoutWrites = true;
+                            standby.request();
+                        };
+                        gui->shell().showMessage(std::move(m));
+                    }
+                    else if (gui)
                         gui->shell().showToast(r.error().message);
                     power.woke(nowMs); // AUTO STANDBY's four hours start again
                 }
@@ -588,12 +653,15 @@ int run(hal::PlatformSettings settings)
     }
     console.stop();
     crashContext = "shut-down";
+    if (document)
+        document->waitForSave(); // a SAVE in flight first (the GUI is still there for its completion)
     if (plugins)
         plugins->save(true); // the changed plug-in states (knob turns still queued too), recorded before the autosave
     if (document)
     {
         document->shutdown(); // unsaved changes are autosaved (after a standby's checked writes: nothing is left)
-        document->setBeforeSave({}); // the plug-in host goes before the document
+        if (plugins)
+            plugins->detach(*document); // the plug-in host goes before the document
     }
 
     if (auto* s = platform.strip())
@@ -605,14 +673,13 @@ int run(hal::PlatformSettings settings)
     if (audio)
     {
         const auto s = audio->stats();
-        audio->stop();
+        audioHost->stop();
         DECK_LOG_INFO("audio", "stopped after %llu periods, %llu xruns", static_cast<unsigned long long>(s.periods),
                      static_cast<unsigned long long>(s.xruns));
     }
-    audio.reset();    // the device is closed before the engine it called goes
-    extAudio.reset(); // the master is stopped: the bridges can go, then the secondaries close
+    audio = nullptr;
+    audioHost.reset(); // the master is stopped and closed, then the interface, before the engine it called goes
     plugins.reset();  // nothing renders them now
-    converter.reset();
     gui.reset();
     midi.reset(); // the port threads end before the engine's MIDI hub goes
     samples.detach();

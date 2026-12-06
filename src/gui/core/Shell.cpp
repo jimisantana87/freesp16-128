@@ -34,7 +34,8 @@ using Kind = hal::ControlEvent::Kind;
 using hal::Control;
 
 // Fixed-area targets (UID-305, UI-206/207): the screen ids the screens register.
-constexpr std::string_view kMenuTargets[] = {"trackSetting", "mixer", "arranger", "utility"};
+constexpr std::string_view kMenuTargets[] = {"trackSetting", "mixer", "xyfx", "arranger", "utility"};
+constexpr int kArrangerMenu = 3; // XY FX sits between MIXER and ARRANGER
 constexpr std::string_view kProject = "project", kSceneManager = "sceneManager", kBpmQuantize = "bpmQuantize",
                            kTrackType = "track.type", kUtility = "utility";
 constexpr int kMaxPopupDepth = 2; // UID-914 (a Message may stack above, errors only)
@@ -48,7 +49,7 @@ std::string_view jumpTarget(Control c, bool shift) noexcept
     switch (c)
     {
     case sp16::Control::ExtMixer:
-        return shift ? kMenuTargets[2] : kMenuTargets[1];
+        return shift ? kMenuTargets[kArrangerMenu] : kMenuTargets[1];
     case sp16::Control::ExtUtility:
         return shift ? kMenuTargets[0] : kUtility;
     case sp16::Control::ExtProject:
@@ -86,7 +87,7 @@ Shell::Shell(ShellConfig cfg)
       views_(std::move(cfg.views)), nav_(screens_)
 {
     nav_.setPresenter(this);
-    rail_.reserve(L::railCompactMax);
+    rail_.reserve(L::railDenseMax);
     slideList_.reserve(2048, 16384);
     stack_.reserve(4);
     closing_.reserve(4);
@@ -132,16 +133,17 @@ void Shell::enterScreen(double nowMs)
     focus_.screen = s.id;
     focus_.stripBound = false;
     const int remembered = nav_.focusOf(s.id);
-    const bool compact = s.rail.size() > L::railMax;
     rail_.clear();
     const auto rects = L::bodyRects(s.body);
     const float railWidth = rects.rail.w > 0 ? rects.rail.w : L::railW;
-    for (std::size_t i = 0; i < s.rail.size() && i < L::railCompactMax; ++i)
-        rail_.emplace_back(&s.rail[i], static_cast<int>(i), compact, railWidth);
+    const std::size_t items = std::min(s.rail.size(), L::railDenseMax);
+    for (std::size_t i = 0; i < items; ++i)
+        rail_.emplace_back(&s.rail[i], static_cast<int>(i), items, railWidth);
     railOwner_ = nullptr;
     stripOwner_ = nullptr;
     leaveGuard_ = nullptr;
     presetOwner_ = nullptr;
+    selectionKeeper_ = nullptr;
     body_.reset(); // the old body goes before the new one is made (it may unbind what the new one binds)
     const auto make = s.bodyComponent.empty() ? nullptr : bodies_.find(s.bodyComponent);
     body_ = make != nullptr ? make(s, BodyArgs{rects.content, {}, this}) : nullptr;
@@ -149,6 +151,7 @@ void Shell::enterScreen(double nowMs)
     stripOwner_ = dynamic_cast<StripOwner*>(body_.get());
     leaveGuard_ = dynamic_cast<LeaveGuard*>(body_.get());
     presetOwner_ = dynamic_cast<PresetOwner*>(body_.get());
+    selectionKeeper_ = dynamic_cast<SelectionKeeper*>(body_.get());
     meter_.reset();
     if (! s.meter.empty())
         meter_ = std::make_unique<Meter>(rects.meter, s.meter, &state_, &feeds_);
@@ -214,6 +217,8 @@ void Shell::selectTrack(int t)
 {
     if (t < 1 || t > core::kTracks || t == state_.selectedTrack)
         return;
+    if (selectionKeeper_ != nullptr && selectionKeeper_->keepsSelection(t))
+        return; // the pad still plays; the screen keeps its track (the PLUGIN page keeps its instrument)
     state_.selectedTrack = t; // screens follow the selection (UI-205, UI-405)
     changedSinceFrame_ = true;
 }
@@ -367,6 +372,18 @@ void Shell::updateStripModel(double nowMs)
 }
 
 // The status row's MUTE badge detail: the current scene's tracks' MUTE MODE — one name when they agree, else the split.
+// The touch strip's takers (the app's view), clamped; none without the view.
+TouchStripView Shell::touchStrip() const
+{
+    TouchStripView t;
+    if (const auto* v = static_cast<const TouchStripView*>(view(kTouchStripView)); v != nullptr)
+    {
+        t = *v;
+        t.count = std::clamp(t.count, 0, TouchStripView::kMaxOwners);
+    }
+    return t;
+}
+
 std::string_view Shell::muteModeSummary()
 {
     if (state_.padMuteView != UiState::PadMuteView::Mute || values_ == nullptr ||
@@ -414,6 +431,7 @@ void Shell::updateFrameModels(double nowMs)
             dspText_.set("--");
     }
     dspShown_ = showDsp;
+    drawnStrip_ = touchStrip();
     statusRow_.set({nav_.breadcrumb(),
                     state_.playing,
                     state_.recArmed || state_.samplerRec,
@@ -424,7 +442,8 @@ void Shell::updateFrameModels(double nowMs)
                     showDsp ? dspText_.view() : std::string_view{},
                     showDsp && dspHigh_,
                     state_.padMuteView,
-                    muteModeSummary()});
+                    muteModeSummary(),
+                    {drawnStrip_.owners.data(), static_cast<std::size_t>(drawnStrip_.count)}});
     drawnPadMuteView_ = state_.padMuteView;
     ContextBarModel cb = contextBar_.model();
     cb.kind = s.contextBar;
@@ -445,7 +464,7 @@ void Shell::updateFrameModels(double nowMs)
     cb.sceneDimmed = state_.sceneLocked; // UI-206
     cb.menuSelected = -1;
     for (const auto id : nav_.path())
-        for (int i = 0; i < 4; ++i) // lint-ok: the four fixed-area menu targets
+        for (int i = 0; i < static_cast<int>(std::size(kMenuTargets)); ++i)
             if (id == kMenuTargets[i])
                 cb.menuSelected = i;
     const auto& tr = state_.selected();
@@ -634,6 +653,8 @@ bool Shell::dirty(double nowMs) const
     if (changedSinceFrame_ || nowMs - screenSinceMs_ < tk::motionSlowMs + 20 || strip_.dirty(nowMs) ||
         statusRow_.dirty(nowMs) || state_.padMuteView != drawnPadMuteView_)
         return true;
+    if (const auto t = touchStrip(); t.count != drawnStrip_.count || t.owners != drawnStrip_.owners)
+        return true; // a screen took the touch strip or gave it back
     if (dspShown() != dspShown_ || (dspShown_ && nowMs - dspSampledMs_ >= kDspIntervalMs))
         return true; // the DSP readout turned on or off, or is due
     if ((body_ && body_->dirty(nowMs)) || (meter_ && meter_->dirty(nowMs)) || (toast_ && ! toast_->closed))
@@ -770,6 +791,7 @@ void Shell::contextAction(ContextBar::Item item)
     case ContextBar::Menu1:
     case ContextBar::Menu2:
     case ContextBar::Menu3:
+    case ContextBar::Menu4:
     {
         const auto target = kMenuTargets[item - ContextBar::Menu0];
         if (item == ContextBar::Menu0 && current != Navigator::kRoot) // TRACKS: HOME from everywhere but HOME
@@ -1187,7 +1209,7 @@ void Shell::showGrid(GridRequest r)
 }
 void Shell::showMessage(MessageRequest r)
 {
-    pushPopup(std::make_unique<Message>(std::move(r)));
+    pushPopup(std::make_unique<Message>(std::move(r), measure_));
 }
 void Shell::showDialog(DialogRequest r)
 {
@@ -1244,6 +1266,12 @@ void Shell::showCautions()
         r.items.push_back({cautions_[i].text, {}, {}, static_cast<int>(i)});
     r.current = static_cast<int>(cautionCount_) - 1;
     showList(std::move(r));
+}
+
+void Shell::showOptionList(std::string_view key)
+{
+    if (! present(key))
+        presentEnum(key, state_.trackScope());
 }
 
 void Shell::presentEnum(std::string_view key, std::uint16_t scope)
